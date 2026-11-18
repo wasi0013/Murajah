@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  AudioLines,
   ChevronDown,
   ChevronUp,
+  Headphones,
   Loader2,
+  Minimize2,
   Pause,
   Play,
   SkipBack,
@@ -22,6 +25,9 @@ import { useI18n } from '@/core/i18n'
  * progress bar, the grain toggle, and the reciter name. Advanced controls live in
  * the expandable tray below. Docks above the bottom nav, thumb-zone actions, safe-
  * area aware. Reads playback state from the store; drives the engine directly.
+ *
+ * Can be minimized to a floating button (bottom end corner) that keeps playback
+ * going: tapping it brings the dock back, and its small close button quits audio.
  */
 const props = withDefaults(
   defineProps<{
@@ -99,6 +105,10 @@ function fmt(s: number) {
   return `${m}:${String(sec).padStart(2, '0')}`
 }
 
+// The floating button's progress ring: circumference of the r=26 circle below.
+const RING = 2 * Math.PI * 26
+const ringOffset = computed(() => RING * (1 - Math.min(1, Math.max(0, store.progress))))
+
 // Publish the player's actual rendered height as a CSS custom property so any
 // view can reserve exactly enough space to keep its content clear of this
 // fixed-position dock — e.g. the mushaf's page image (MushafView.vue), which
@@ -107,24 +117,76 @@ function fmt(s: number) {
 // itself is fixed/global, not scoped to whichever view happens to render it.
 // Tracks the tray expanding/collapsing and safe-area changes for free; reset
 // on unmount so a closed player never leaves stale reserved space behind.
+//
+// Minimized, the dock is gone (`0px`) and `--audio-fab-space` takes over: the
+// room App.vue leaves under the content so the floating button never covers
+// the last line once scrolled to the bottom (button + its gap + breathing room).
+const FAB_SPACE = '5.5rem'
 const rootEl = ref<HTMLElement>()
+const docStyle = () => document.documentElement.style
 let ro: ResizeObserver | undefined
 onMounted(() => {
-  if (typeof ResizeObserver === 'undefined' || !rootEl.value) return
+  if (typeof ResizeObserver === 'undefined') return
   ro = new ResizeObserver(([entry]) => {
     const h = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect.height
-    if (h) document.documentElement.style.setProperty('--audio-player-h', `${h}px`)
+    if (h && !store.minimized) docStyle().setProperty('--audio-player-h', `${h}px`)
   })
-  ro.observe(rootEl.value)
+  if (rootEl.value) ro.observe(rootEl.value)
 })
+// The dock unmounts while minimized, so observe it again each time it comes back.
+watch(rootEl, (el, old) => {
+  if (old) ro?.unobserve(old)
+  if (el) ro?.observe(el)
+})
+watch(
+  () => store.minimized,
+  (minimized) => {
+    if (minimized) {
+      docStyle().setProperty('--audio-player-h', '0px')
+      docStyle().setProperty('--audio-fab-space', FAB_SPACE)
+    } else {
+      docStyle().removeProperty('--audio-fab-space')
+    }
+  },
+  { immediate: true },
+)
 onBeforeUnmount(() => {
   ro?.disconnect()
-  document.documentElement.style.removeProperty('--audio-player-h')
+  docStyle().removeProperty('--audio-player-h')
+  docStyle().removeProperty('--audio-fab-space')
 })
 </script>
 
 <template>
-  <section ref="rootEl" class="player" :class="{ expanded: trayOpen }" :aria-label="t('audio.player')">
+  <div v-if="store.minimized" class="fab" role="region" :aria-label="t('audio.player')">
+    <button
+      type="button"
+      class="fab-main"
+      :class="{ playing: store.isPlaying }"
+      :aria-label="t('audio.expand')"
+      :title="nowLabel"
+      @click="store.minimized = false"
+    >
+      <svg class="fab-ring" viewBox="0 0 60 60" aria-hidden="true">
+        <circle class="fab-ring-track" cx="30" cy="30" r="26" />
+        <circle
+          class="fab-ring-fill"
+          cx="30"
+          cy="30"
+          r="26"
+          :stroke-dasharray="RING"
+          :stroke-dashoffset="ringOffset"
+        />
+      </svg>
+      <Icon v-if="store.loading" :icon="Loader2" :size="22" class="spin" />
+      <Icon v-else :icon="store.isPlaying ? AudioLines : Headphones" :size="22" />
+    </button>
+    <button type="button" class="fab-close" :aria-label="t('audio.close')" @click="emit('close')">
+      <Icon :icon="X" :size="14" />
+    </button>
+  </div>
+
+  <section v-else ref="rootEl" class="player" :class="{ expanded: trayOpen }" :aria-label="t('audio.player')">
     <div class="top">
       <div class="meta">
         <span class="now">{{ nowLabel }}</span>
@@ -158,6 +220,14 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
+      <button
+        type="button"
+        class="icon-btn minimize"
+        :aria-label="t('audio.minimize')"
+        @click="store.minimized = true"
+      >
+        <Icon :icon="Minimize2" :size="18" />
+      </button>
       <button type="button" class="icon-btn close" :aria-label="t('audio.close')" @click="emit('close')">
         <Icon :icon="X" :size="18" />
       </button>
@@ -350,7 +420,8 @@ onBeforeUnmount(() => {
   opacity: 0.35;
   cursor: not-allowed;
 }
-.close {
+.close,
+.minimize {
   width: 2.25rem;
   height: 2.25rem;
   color: var(--color-text-muted);
@@ -373,6 +444,84 @@ onBeforeUnmount(() => {
 .play:active {
   transform: scale(0.94);
 }
+.fab {
+  position: fixed;
+  /* Above the mobile tab bar (its measured height, published by App.vue);
+     the desktop rail is beside the content, so there it's the viewport edge. */
+  bottom: calc(var(--shell-tabbar-h, 0px) + 1rem);
+  inset-inline-end: 1rem;
+  z-index: var(--z-dropdown);
+}
+@media (min-width: 1024px) {
+  .fab {
+    bottom: calc(1.25rem + env(safe-area-inset-bottom));
+    inset-inline-end: 1.25rem;
+  }
+}
+.fab-main {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  color: var(--color-accent-contrast);
+  box-shadow: 0 6px 20px -6px rgb(0 0 0 / 0.4);
+  cursor: pointer;
+  transition: transform var(--duration-fast);
+}
+.fab-main:active {
+  transform: scale(0.94);
+}
+.fab-main:focus-visible,
+.fab-close:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+.fab-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* Start the ring at 12 o'clock. */
+  transform: rotate(-90deg);
+}
+.fab-ring circle {
+  fill: none;
+  stroke-width: 3;
+}
+.fab-ring-track {
+  stroke: color-mix(in srgb, var(--color-accent-contrast) 25%, transparent);
+}
+.fab-ring-fill {
+  stroke: var(--color-accent-contrast);
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.25s linear;
+}
+.fab-close {
+  position: absolute;
+  top: -0.35rem;
+  inset-inline-start: -0.35rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--radius-full);
+  background: var(--color-elevated);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.2);
+  cursor: pointer;
+}
+/* A bigger touch target than the badge itself. */
+.fab-close::before {
+  content: '';
+  position: absolute;
+  inset: -0.6rem;
+}
 .spin {
   animation: spin 0.9s linear infinite;
 }
@@ -385,8 +534,12 @@ onBeforeUnmount(() => {
   .spin {
     animation-duration: 2s;
   }
-  .play:active {
+  .play:active,
+  .fab-main:active {
     transform: none;
+  }
+  .fab-ring-fill {
+    transition: none;
   }
 }
 </style>

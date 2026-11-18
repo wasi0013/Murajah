@@ -520,6 +520,8 @@ const ar: Messages = {
     grainVerse: 'آية',
     grainPage: 'صفحة',
     close: 'إغلاق المشغّل',
+    minimize: 'تصغير المشغّل',
+    expand: 'إظهار المشغّل',
     seek: 'الانتقال',
     previous: 'السابق',
     play: 'تشغيل',

@@ -520,6 +520,8 @@ const bn: Messages = {
     grainVerse: 'আয়াত',
     grainPage: 'পৃষ্ঠা',
     close: 'প্লেয়ার বন্ধ করুন',
+    minimize: 'প্লেয়ার ছোট করুন',
+    expand: 'প্লেয়ার দেখান',
     seek: 'সিক করুন',
     previous: 'পূর্ববর্তী',
     play: 'চালান',

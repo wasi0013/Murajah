@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useTemplateRef, watch, type ComponentPublicInstance } from 'vue'
 import { useRouter } from 'vue-router'
 import { BookOpen, Brain, CalendarCheck, GraduationCap, Headphones, Home, ListOrdered, MessageCircle, Radio, Settings, Store } from 'lucide-vue-next'
 import { useSettingsStore } from '@/stores/settings'
@@ -96,6 +96,25 @@ const moreTabs = computed(() => [
 
 const moreOpen = ref(false)
 
+// The tab bar's height, for things floating above it on mobile (the minimized
+// audio player). Measured, since it grows with the system font size.
+const tabbar = useTemplateRef<ComponentPublicInstance>('tabbar')
+const tabbarObserver =
+  typeof ResizeObserver === 'undefined'
+    ? null
+    : new ResizeObserver(([entry]) => {
+        const h = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect.height ?? 0
+        document.documentElement.style.setProperty('--shell-tabbar-h', `${h}px`)
+      })
+watch(
+  () => tabbar.value?.$el as Element | undefined,
+  (el, old) => {
+    if (old) tabbarObserver?.unobserve(old)
+    if (el) tabbarObserver?.observe(el)
+    else document.documentElement.style.removeProperty('--shell-tabbar-h')
+  },
+)
+
 function onTabSelect(tab: string) {
   if (tab === activeTab.value) return // already there
   if (tab === 'home') void router.push({ name: 'home' })
@@ -121,6 +140,7 @@ function goMore(name: string) {
     </div>
     <BottomTabBar
       v-if="showShellNav"
+      ref="tabbar"
       class="shell-tabbar"
       :model-value="activeTab"
       :tabs="tabs"
@@ -261,6 +281,20 @@ function goMore(name: string) {
        the primary tabs at its top, so no reservation is needed here. */
     margin-bottom: 0;
   }
+  /* With the bar no longer below the content, lifting it doesn't shrink the
+     content either, so reserve the player's height here instead. Otherwise,
+     scrolled to the bottom, the player covered the reader's last line and
+     its previous/revision/next buttons. */
+  .app-content {
+    margin-bottom: var(--audio-player-h, 0px);
+  }
+}
+/* Minimized, the player is a floating button over the content's bottom end
+   corner (AudioMiniPlayer.vue). Padding, unlike the margins above, still lets
+   content scroll under it; it only adds room at the end so the last line and
+   the reader's page buttons can be scrolled clear of it. */
+.app-content {
+  padding-bottom: var(--audio-fab-space, 0px);
 }
 
 .more-menu {

@@ -128,7 +128,7 @@ onBeforeUnmount(() => prefs.dispose())
       <SegmentedControl v-model="scope" :options="scopeOptions" :label="t('listen.scopeAria')" class="segment" />
     </div>
 
-    <div class="body" :class="{ docked: store.open }">
+    <div class="body" :class="{ docked: store.open && !store.minimized }">
       <p v-if="loading" class="hint">{{ t('common.loading') }}</p>
       <template v-else>
         <button

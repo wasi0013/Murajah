@@ -237,7 +237,7 @@ function openJournal(): void {
 </script>
 
 <template>
-  <main class="today" :class="{ 'audio-docked': audio.open }">
+  <main class="today" :class="{ 'audio-docked': audio.open && !audio.minimized }">
     <header class="topbar">
       <button class="icon-btn" type="button" :aria-label="t('common.backToReader')" @click="back">
         <Icon :icon="ArrowLeft" :size="20" />

@@ -391,7 +391,7 @@ function backToReader() {
       <div
         v-else
         class="spread"
-        :class="{ 'is-spread': store.visible.length === 2, 'player-open': audio.open }"
+        :class="{ 'is-spread': store.visible.length === 2, 'player-open': audio.open && !audio.minimized }"
         :style="zoom.transformStyle.value"
       >
         <div
@@ -606,7 +606,8 @@ function backToReader() {
   position: relative;
   flex: 1 1 0;
   min-width: 0;
-  max-height: calc(100dvh - 5rem);
+  /* `--audio-fab-space`: the room App.vue leaves for the minimized player. */
+  max-height: calc(100dvh - 5rem - var(--audio-fab-space, 0px));
   border-radius: var(--radius-md);
   overflow: hidden;
   background: var(--color-surface);

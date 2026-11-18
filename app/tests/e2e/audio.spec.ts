@@ -98,6 +98,114 @@ test('the headphones control opens the mini-player', async ({ page }) => {
   await expect(page.getByRole('radio', { name: 'Verse' })).toBeVisible()
 })
 
+for (const { name, size } of [
+  { name: 'desktop', size: { width: 1280, height: 720 } },
+  { name: 'mobile', size: { width: 390, height: 844 } },
+]) {
+  test(`the docked player leaves the page's last line and page nav reachable (${name})`, async ({ page }) => {
+    // BUG regression: on desktop nothing reserved room for the fixed player
+    // (only the mobile tab bar was lifted above it), so scrolled to the bottom
+    // it still covered the last verse and the previous/revision/next buttons.
+    await page.setViewportSize(size)
+    await openReaderPlayer(page)
+    await page.getByRole('button', { name: 'More controls' }).click() // the tallest the player gets
+    const nav = page.getByRole('navigation', { name: 'Page navigation' })
+    await expect(nav).toBeVisible()
+    await page.locator('.app-content').evaluate((el) => el.scrollTo(0, el.scrollHeight))
+
+    await expect
+      .poll(async () => {
+        const navBox = await nav.boundingBox()
+        const playerBox = await page.locator('.player').boundingBox()
+        return navBox && playerBox ? playerBox.y - (navBox.y + navBox.height) : -1
+      })
+      .toBeGreaterThanOrEqual(0)
+    await nav.getByRole('button', { name: 'Page revision' }).click({ trial: true })
+  })
+
+  test(`the minimized player floats clear of the tab bar and the page nav (${name})`, async ({ page }) => {
+    await page.setViewportSize(size)
+    await openReaderPlayer(page)
+    await page.getByRole('button', { name: 'Minimize player' }).click()
+    const fab = page.getByRole('button', { name: 'Show player' })
+    await expect(fab).toBeVisible()
+    await expect(page.locator('.player')).toHaveCount(0)
+
+    const nav = page.getByRole('navigation', { name: 'Page navigation' })
+    await page.locator('.app-content').evaluate((el) => el.scrollTo(0, el.scrollHeight))
+    await expect
+      .poll(async () => {
+        const navBox = await nav.boundingBox()
+        const fabBox = await fab.boundingBox()
+        return navBox && fabBox ? fabBox.y - (navBox.y + navBox.height) : -1
+      })
+      .toBeGreaterThanOrEqual(0)
+    if (name === 'mobile') {
+      const tabsBox = await page.locator('.shell-tabbar').boundingBox()
+      const fabBox = await fab.boundingBox()
+      expect(fabBox!.y + fabBox!.height).toBeLessThanOrEqual(tabsBox!.y)
+    }
+  })
+}
+
+test('minimizing keeps playback going, survives a view change, and its close button quits audio', async ({ page }) => {
+  await page.addInitScript(() => {
+    const Native = window.Audio
+    const seen: HTMLAudioElement[] = []
+    ;(window as unknown as { __audios: HTMLAudioElement[] }).__audios = seen
+    window.Audio = function (src?: string) {
+      const el = new Native(src)
+      seen.push(el)
+      return el
+    } as unknown as typeof Audio
+  })
+  const wav = silentWav(30)
+  await page.route(/\.mp3(\?.*)?$/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'audio/wav',
+      headers: { 'Access-Control-Allow-Origin': '*' },
+      body: wav,
+    }),
+  )
+  const audioState = () =>
+    page.evaluate(() => {
+      const el = (window as unknown as { __audios: HTMLAudioElement[] }).__audios.at(-1)
+      return el ? { paused: el.paused, time: el.currentTime } : null
+    })
+
+  await openReaderPlayer(page)
+  await page.getByRole('button', { name: 'Play', exact: true }).click()
+  await expect.poll(async () => (await audioState())?.time ?? 0, { timeout: 15_000 }).toBeGreaterThan(0.2)
+
+  await page.getByRole('button', { name: 'Minimize player' }).click()
+  const fab = page.getByRole('button', { name: 'Show player' })
+  await expect(fab).toBeVisible()
+  const before = (await audioState())!.time
+  await expect.poll(async () => (await audioState())?.time ?? 0).toBeGreaterThan(before + 0.3)
+  expect((await audioState())?.paused).toBe(false)
+
+  // Still minimized on another view that docks the player.
+  await page.getByRole('button', { name: 'Mushaf' }).first().click()
+  await expect(page).toHaveURL(/mushaf/)
+  await expect(fab).toBeVisible()
+  await expect(page.locator('.player')).toHaveCount(0)
+
+  await fab.click()
+  await expect(page.locator('.player')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Minimize player' }).click()
+  await page.getByRole('button', { name: 'Close player' }).click()
+  await expect(fab).toHaveCount(0)
+  await expect(page.locator('.player')).toHaveCount(0)
+  await expect.poll(async () => (await audioState())?.paused).toBe(true)
+
+  // The next open starts full size again.
+  await page.getByRole('button', { name: 'Recitation audio' }).click()
+  await expect(page.locator('.player')).toBeVisible()
+})
+
 test('the grain toggle switches between Verse and Page', async ({ page }) => {
   await openReaderPlayer(page)
   const verse = page.getByRole('radio', { name: 'Verse' })

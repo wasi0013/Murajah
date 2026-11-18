@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { AB_NONE, abRegion, type AbState } from '@/core/audio/abRepeat'
 import { DEFAULT_PAGE_RECITER, DEFAULT_VERSE_RECITER } from '@/core/audio/defaults'
 import type { PlaylistItem } from '@/core/audio/playlist'
@@ -39,6 +39,15 @@ export const useAudioStore = defineStore('audio', () => {
   const ab = ref<AbState>({ ...AB_NONE })
   /** Whether the mini-player is on screen. */
   const open = ref(false)
+  /**
+   * Whether the open player is shrunk to its floating button. Kept here, not in
+   * the player, so it stays minimized across views; closing the player clears it,
+   * so the next one always opens full size.
+   */
+  const minimized = ref(false)
+  watch(open, (isOpen) => {
+    if (!isOpen) minimized.value = false
+  })
   /**
    * The `name` (e.g. `'NotAllowedError'`) of the most recent rejected `play()`
    * call, or null. The engine clears this at the start of every play attempt and
@@ -122,6 +131,7 @@ export const useAudioStore = defineStore('audio', () => {
     duration,
     ab,
     open,
+    minimized,
     lastPlayError,
     // derived
     current,

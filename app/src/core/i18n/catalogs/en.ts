@@ -526,6 +526,8 @@ const en: Messages = {
     grainVerse: 'Verse',
     grainPage: 'Page',
     close: 'Close player',
+    minimize: 'Minimize player',
+    expand: 'Show player',
     seek: 'Seek',
     previous: 'Previous',
     play: 'Play',
