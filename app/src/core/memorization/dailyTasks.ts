@@ -107,8 +107,12 @@ export function generateDailyTasks(input: DailyTasksInput): DailyTasks {
   const doneNew = input.completedToday?.newMemorization ?? []
   const doneWeak = input.completedToday?.weak ?? []
 
-  // Only memorized pages inside the scope rotate through the murajah cycle.
-  const scopedCandidates = scopePages.filter((p) => memorized.has(p))
+  // Only memorized pages inside the scope rotate through the murajah cycle. A page
+  // memorized today joins the rotation tomorrow: counting it now would reshape
+  // today's chunk mid-day (it lands in the list, or pushes a finished page out of
+  // a wrapped chunk), which flips a finished day back to unfinished.
+  const memorizedToday = new Set(doneNew)
+  const scopedCandidates = scopePages.filter((p) => memorized.has(p) && !memorizedToday.has(p))
 
   // Weakness is scored over *every* memorized page, not just today's maintenance
   // scope — a page memorized long ago and since dropped out of scope still decays,

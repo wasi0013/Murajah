@@ -50,15 +50,15 @@ describe('useJournalPersistence — note debounce', () => {
     persistence.dispose()
   })
 
-  it('dispose() clears pending timers without saving', async () => {
+  it('dispose() writes pending notes immediately instead of dropping them', async () => {
     const journal = useJournalStore()
     const persistence = useJournalPersistence(journal)
 
-    journal.setNote('2026-08-23', 'never saved')
+    journal.setNote('2026-08-23', 'typed just before closing')
     persistence.scheduleNoteSave('2026-08-23')
     persistence.dispose()
 
-    await wait(400)
-    expect((await loadJournalEntry('2026-08-23')).note).toBe('')
+    await wait(50)
+    expect((await loadJournalEntry('2026-08-23')).note).toBe('typed just before closing')
   })
 })

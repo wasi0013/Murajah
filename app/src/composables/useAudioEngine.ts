@@ -760,6 +760,9 @@ function createEngine(): AudioEngine {
       cancelRetry()
       clearStall()
       el?.pause()
+      // Clearing `src` fires `error` on the element; unhooked first, or onError
+      // would try the fallback URL and start playing again after dispose.
+      el?.removeEventListener('error', onError)
       if (el) el.src = ''
       prefetcher.clear()
       if (typeof window !== 'undefined') {

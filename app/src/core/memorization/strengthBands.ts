@@ -74,12 +74,15 @@ export function bandByRank(rank: StrengthRank): StrengthBand {
 }
 
 /**
- * Whole days between `lastReviewDate` (`YYYY-MM-DD`) and `today`, UTC-anchored
- * (parses via `Date.UTC`, not the local-time `new Date(str)` constructor) so a
- * DST transition never shifts the count by an hour into an extra/missing day.
- * Missing or unparseable input returns `Infinity` — an unknown last-touch date
- * decays conservatively toward the floor rather than being assumed fresh. This
- * only occurs pre-migration; see `backfillReviewDates` in `core/storage/userData.ts`.
+ * Whole days between `lastReviewDate` (`YYYY-MM-DD`) and `today`. Both sides are
+ * compared as calendar dates through `Date.UTC`, so a DST transition never shifts
+ * the count by an hour into an extra/missing day. `today` contributes its *local*
+ * calendar date, matching how `lastReviewDate` is written: reading its UTC date
+ * instead put a UTC+6 user a day behind until 06:00, and a UTC-5 user a day ahead
+ * every evening. Missing or unparseable input returns `Infinity` — an unknown
+ * last-touch date decays conservatively toward the floor rather than being assumed
+ * fresh. This only occurs pre-migration; see `backfillReviewDates` in
+ * `core/storage/userData.ts`.
  */
 export function daysSince(lastReviewDate: string | undefined, today: Date = new Date()): number {
   if (!lastReviewDate) return Infinity
@@ -87,7 +90,7 @@ export function daysSince(lastReviewDate: string | undefined, today: Date = new 
   if (!m) return Infinity
   const then = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
   if (Number.isNaN(then)) return Infinity
-  const now = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())
+  const now = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())
   return Math.round((now - then) / 86_400_000)
 }
 

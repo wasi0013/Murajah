@@ -162,8 +162,7 @@ describe('usePlanPersistence', () => {
     // no-op (the watcher is a shared, detached singleton), so this can't
     // happen any more.
     const first = mount(StubView)
-    await Promise.resolve()
-    await wait(10)
+    await usePlanPersistence().hydrate() // the mount's own load (idempotent), not a fixed wait
 
     usePlanStore().create(samplePlan())
     await wait(50) // well under the 300ms debounce

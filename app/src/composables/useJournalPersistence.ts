@@ -1,5 +1,6 @@
 import { useJournalStore } from '@/stores/journal'
 import { saveJournalNote } from '@/core/storage/journalStorage'
+import { onPageHide } from '@/core/storage/pendingSaves'
 
 const DEBOUNCE_MS = 300
 
@@ -20,22 +21,38 @@ const DEBOUNCE_MS = 300
 export function useJournalPersistence(journal = useJournalStore()) {
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
+  function save(date: string): void {
+    timers.delete(date)
+    const entry = journal.get(date)
+    if (!entry) return
+    void saveJournalNote(date, entry.note, entry.noteUpdatedAt ?? new Date().toISOString())
+  }
+
   function scheduleNoteSave(date: string): void {
     const existing = timers.get(date)
     if (existing) clearTimeout(existing)
-    const timer = setTimeout(() => {
-      timers.delete(date)
-      const entry = journal.get(date)
-      if (!entry) return
-      void saveJournalNote(date, entry.note, entry.noteUpdatedAt ?? new Date().toISOString())
-    }, DEBOUNCE_MS)
-    timers.set(date, timer)
+    timers.set(date, setTimeout(() => save(date), DEBOUNCE_MS))
   }
 
-  /** Cancel every pending save (component unmount) — never flushes them. */
+  /** Write every pending note now. */
+  function flush(): void {
+    for (const [date, timer] of [...timers]) {
+      clearTimeout(timer)
+      save(date)
+    }
+  }
+
+  // Backgrounding the app freezes the timers, and the OS may kill it there.
+  const stopFlushOnHide = onPageHide(flush)
+
+  /**
+   * Write every pending note now (component unmount). The day sheet unmounts the
+   * moment it closes, so cancelling here instead dropped whatever was typed in the
+   * last debounce window, and the next month load then read the older note back.
+   */
   function dispose(): void {
-    for (const timer of timers.values()) clearTimeout(timer)
-    timers.clear()
+    flush()
+    stopFlushOnHide()
   }
 
   return { scheduleNoteSave, dispose }

@@ -77,8 +77,9 @@ onMounted(() => {
     progressPersistence.hydrate(),
     partialProgressPersistence.hydrate(),
     dayLogPersistence.hydrate(),
-  ]).then(() => {
-    storesReady.value = true
+  ]).then((loaded) => {
+    // Not if a load failed: that store doesn't save, so a mark would land half-written.
+    storesReady.value = loaded.every(Boolean)
   })
 })
 onBeforeUnmount(() => {

@@ -1,4 +1,4 @@
-import { idbCount, idbGet, openDb, txDone } from './idb'
+import { idbCount, idbGet, storeConnection, type WriteClaim } from './idb'
 
 /**
  * Tiny key/value store for app preferences (reader view options, last page),
@@ -11,36 +11,32 @@ const DB_NAME = 'murajah-prefs'
 const DB_VERSION = 1
 const STORE = 'prefs'
 
-let dbPromise: Promise<IDBDatabase> | null = null
+const prefsStore = storeConnection(DB_NAME, DB_VERSION, STORE)
 
-function db(): Promise<IDBDatabase> {
-  if (!dbPromise) {
-    dbPromise = openDb(DB_NAME, DB_VERSION, (d) => {
-      if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE)
-    })
-  }
-  return dbPromise
-}
-
-/** Read a pref by key; resolves `undefined` if absent or on any error. */
-export async function getPref<T>(key: string): Promise<T | undefined> {
+/**
+ * Read a pref by key; resolves `undefined` if absent or on any error. With
+ * `strict`, a failed read rejects instead, so a caller that saves what it loaded
+ * can tell "never saved" from "couldn't read" and hold off.
+ */
+export async function getPref<T>(key: string, { strict = false }: { strict?: boolean } = {}): Promise<T | undefined> {
   try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const value = await idbGet<T>(tx.objectStore(STORE), key)
-    await txDone(tx)
-    return value
-  } catch {
+    return await prefsStore.read((s) => idbGet<T>(s, key))
+  } catch (err) {
+    if (strict) throw err
     return undefined
   }
 }
 
-/** Write a pref. Errors are swallowed (best-effort persistence). */
-export async function setPref(key: string, value: unknown): Promise<void> {
+/** Write a pref. Errors are swallowed (best-effort persistence) unless `strict`. */
+export async function setPref(
+  key: string,
+  value: unknown,
+  opts: { claim?: WriteClaim; strict?: boolean } = {},
+): Promise<void> {
   try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).put(value, key)
-    await txDone(tx)
-  } catch {
+    await prefsStore.write((s) => s.put(value, key), opts)
+  } catch (err) {
+    if (opts.strict) throw err
     /* best-effort */
   }
 }
@@ -48,10 +44,7 @@ export async function setPref(key: string, value: unknown): Promise<void> {
 /** Whether any pref has ever been saved (a signal of prior app use). Errors read as `false`. */
 export async function hasAnyPref(): Promise<boolean> {
   try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const count = await idbCount(tx.objectStore(STORE))
-    await txDone(tx)
-    return count > 0
+    return (await prefsStore.read((s) => idbCount(s))) > 0
   } catch {
     return false
   }
@@ -60,9 +53,7 @@ export async function hasAnyPref(): Promise<boolean> {
 /** Remove a single pref by key. Errors are swallowed (best-effort). */
 export async function deletePref(key: string): Promise<void> {
   try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).delete(key)
-    await txDone(tx)
+    await prefsStore.write((s) => s.delete(key))
   } catch {
     /* best-effort */
   }
@@ -70,5 +61,5 @@ export async function deletePref(key: string): Promise<void> {
 
 /** Test hook: drop the cached connection so a fresh DB is opened next call. */
 export function _resetPrefsDb(): void {
-  dbPromise = null
+  prefsStore.reset()
 }

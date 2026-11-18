@@ -6,12 +6,15 @@ import type { RouteLocationNormalizedLoaded } from 'vue-router'
 import { useAudioStore } from '@/stores/audio'
 import { useRecorderStore } from '@/stores/recorder'
 import { useReaderStore, READING_WIDTHS, type ReaderMode } from '@/stores/reader'
-import type { Layout, WbwLang } from '@/core/data/types'
+import type { Layout, NavIndex, WbwLang } from '@/core/data/types'
+import { getDataClient } from '@/core/data'
 import { resolveReaderTarget } from '@/core/navigation/readerRoute'
+import { remapPage } from '@/core/navigation/remapPage'
 import { useReaderRouteSync, type FriendlyResolution } from '@/composables/useReaderRouteSync'
 import { useReaderPersistence } from '@/composables/useReaderPersistence'
 import { useProgressPersistence } from '@/composables/useProgressPersistence'
 import { useReadingReward } from '@/composables/useReadingReward'
+import { useOutsideRevisionCredit } from '@/composables/useOutsideRevisionCredit'
 import { lazyComponent, prefetchComponent } from '@/composables/lazyComponent'
 import { useMadaniPage } from '@/composables/useMadaniPage'
 import { getPageHasanah } from '@/core/memorization/pageHasanah.js'
@@ -57,11 +60,22 @@ const { juz, surahName, nav } = useReaderLocation(reader)
 const FRIENDLY_ROUTES = new Set(['read-surah', 'read-ayah', 'read-page', 'read-slug'])
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v)
 
+// The QPC nav index, for `/page/N?scheme=qpc` links (Today, Progress, the journal):
+// N is a canonical page, mapped into the active layout through the verse at its top.
+// `false` once a load has failed, so such a link falls back to page N, not 'pending'.
+const qpcNav = ref<NavIndex | false>()
+const data = getDataClient()
+data
+  .init()
+  .then(() => data.getNavIndex('qpc'))
+  .then((n) => (qpcNav.value = n))
+  .catch(() => (qpcNav.value = false))
+
 /** Resolve the current URL as a friendly reader route (used both directions by the sync). */
 function resolveFriendly(r: RouteLocationNormalizedLoaded): FriendlyResolution {
   if (!FRIENDLY_ROUTES.has(String(r.name))) return undefined
   if (!nav.value) return 'pending'
-  return resolveReaderTarget(
+  const target = resolveReaderTarget(
     {
       surah: first(r.params.surah),
       ayah: first(r.params.ayah),
@@ -70,11 +84,19 @@ function resolveFriendly(r: RouteLocationNormalizedLoaded): FriendlyResolution {
     },
     nav.value,
   )
+  if (target && r.name === 'read-page' && r.query.scheme === 'qpc' && reader.layout !== 'qpc') {
+    if (qpcNav.value === undefined) return 'pending'
+    if (qpcNav.value) return { page: remapPage(qpcNav.value, nav.value, target.page) }
+  }
+  return target
 }
 
 const sync = useReaderRouteSync(reader, router, { resolveFriendly })
 // Re-apply once nav finishes loading, so a friendly deep-link that was 'pending' resolves.
 watch(nav, () => sync.applyRoute())
+watch(qpcNav, () => {
+  if (router.currentRoute.value.query.scheme === 'qpc') sync.applyRoute()
+})
 const { switchTo } = useLayoutSwitch(reader)
 const study = useVerseStudy(reader)
 const { jumpTo } = useQuickJump(reader)
@@ -82,7 +104,7 @@ useReaderKeyboard(reader)
 
 // Reading-time hasanah: accrue against the canonical Madani page (Indopak maps in).
 const madaniPage = useMadaniPage(reader)
-useReadingReward(madaniPage, getPageHasanah)
+useReadingReward(madaniPage, getPageHasanah, useOutsideRevisionCredit().credit)
 
 // Recitation audio — lazy, so its code stays out of the reader's initial bundle.
 const audio = useAudioStore()
@@ -131,10 +153,11 @@ onMounted(() => {
 
 // Today's quick-test habit sends a random memorized page here (recorder.pendingPage)
 // and pushes the URL; once the reader actually lands on that page, run the
-// countdown then open the panel pre-armed to start recording itself.
+// countdown then open the panel pre-armed to start recording itself. The pending
+// page is canonical, so it's matched against the Madani page, not the layout's own.
 const quickTestCountdown = ref(false)
 watch(
-  () => reader.page,
+  madaniPage,
   (page) => {
     if (recorder.consumePending(page)) quickTestCountdown.value = true
   },

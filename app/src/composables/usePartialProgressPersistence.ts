@@ -1,8 +1,7 @@
 import { effectScope, watch } from 'vue'
 import { usePartialProgressStore } from '@/stores/partialProgress'
-import { loadPartialProgress, savePartialProgress } from '@/core/storage/userData'
-
-const DEBOUNCE_MS = 300
+import { loadPartialProgress, savePartialProgress, type StoredPartialProgress } from '@/core/storage/userData'
+import { debouncedSave, type DebouncedSave } from '@/core/storage/pendingSaves'
 
 /**
  * Binds the partialProgress store to IndexedDB (the `partialProgress` key): a
@@ -17,27 +16,37 @@ const DEBOUNCE_MS = 300
  * idempotent guard then permanently blocks a replacement for the rest of the
  * session. See that module's doc comment for the fuller rationale.
  */
-let hydrated: Promise<void> | null = null
+let hydrated: Promise<boolean> | null = null
 let stopWatcher: (() => void) | null = null
-let saveTimer: ReturnType<typeof setTimeout> | undefined
+let saver: DebouncedSave<StoredPartialProgress | null> | null = null
 
 export function usePartialProgressPersistence(store = usePartialProgressStore()) {
-  function hydrate(): Promise<void> {
+  /** Resolves whether the stored state was loaded (and saving is on). */
+  function hydrate(): Promise<boolean> {
     if (!stopWatcher) {
       const scope = effectScope(true)
+      const save = (saver = debouncedSave(savePartialProgress, { open: false }))
       stopWatcher = () => scope.stop()
       scope.run(() => {
         watch(
           () => store.snapshot(),
-          (snap) => {
-            clearTimeout(saveTimer)
-            saveTimer = setTimeout(() => void savePartialProgress(snap), DEBOUNCE_MS)
-          },
+          (snap) => save.schedule(snap),
           { deep: true },
         )
       })
     }
-    return (hydrated ??= loadPartialProgress().then((state) => store.setAll(state)))
+    return (hydrated ??= loadPartialProgress({ strict: true }).then(
+      (state) => {
+        store.setAll(state)
+        saver?.open()
+        return true
+      },
+      (err) => {
+        hydrated = null
+        console.error('Partial progress could not be loaded; saving is paused', err)
+        return false
+      },
+    ))
   }
 
   function dispose(): void {
@@ -54,5 +63,6 @@ export function __resetPartialProgressPersistence(): void {
     stopWatcher()
     stopWatcher = null
   }
-  clearTimeout(saveTimer)
+  saver?.cancel()
+  saver = null
 }

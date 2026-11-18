@@ -87,6 +87,31 @@ describe('useMistakes marking', () => {
     expect(store.byPage.get(42)?.has(5436)).toBe(true) // QPC page, not Indopak 52
   })
 
+  it('marks nothing in Indopak when the QPC nav can’t be loaded, rather than the wrong page', async () => {
+    const reader = useReaderStore()
+    reader.setLayout('indopak')
+    reader.goToPage(52)
+    const progress = useProgressStore()
+    progress.bumpStrength(52, 5)
+    const failing = {
+      init: () => Promise.resolve(),
+      getNavIndex: () => Promise.reject(new Error('offline')),
+    } as unknown as DataClient
+    const { store, markWord } = useMistakes(reader, failing)
+    await markWord('2:255:1', 5436)
+    expect(store.byPage.size).toBe(0) // not filed under Indopak 52, which is different verses
+    expect(progress.strengthOf(52)).toBe(5) // and no penalty on that page either
+  })
+
+  it('an ayah missing from the QPC nav marks nothing either', async () => {
+    const reader = useReaderStore()
+    reader.setLayout('indopak')
+    reader.goToPage(52)
+    const { store, markWord } = useMistakes(reader, mockData({}))
+    await markWord('2:255:1', 5436)
+    expect(store.byPage.size).toBe(0)
+  })
+
   it('marking a mistake drops that page’s strength; un-marking does not restore it', async () => {
     const reader = useReaderStore()
     reader.goToPage(50)

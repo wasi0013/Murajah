@@ -142,6 +142,22 @@ test('completing a revision advances the ring and persists across reload', async
   await expect(page.locator('.row').first()).toContainText('Done')
 })
 
+test('“Revised today” on Progress ticks that page off on Today', async ({ page }) => {
+  await open(page, { progress: PROGRESS, plan: plan() })
+  await expect(ring(page)).toHaveText('0/3', { timeout: 10_000 })
+
+  await page.goto('/progress')
+  await page.getByRole('button', { name: /^Page 2, memorized/ }).click()
+  await expect(page.getByRole('dialog', { name: 'Page 2' })).toBeVisible()
+  await page.getByRole('button', { name: 'Revised today' }).click()
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(500) // the debounced write
+
+  await page.goto('/today')
+  await expect(ring(page)).toHaveText('1/3', { timeout: 10_000 })
+  await expect(page.locator('.row').nth(1)).toContainText('Done')
+})
+
 test('the revision rotation advances to disk and resumes the next chunk on reload', async ({ page }) => {
   await open(page, {
     progress: { memorized: Array.from({ length: 10 }, (_, i) => i + 1), perfectRevisions: {}, hasanah: 0, reviewData: {} },
@@ -198,7 +214,7 @@ test('a task deep-links into the reader', async ({ page }) => {
   await expect(ring(page)).toHaveText('0/3', { timeout: 10_000 })
 
   await page.getByRole('button', { name: 'Open page 2 in the reader' }).click()
-  await expect(page).toHaveURL(/\/page\/2$/)
+  await expect(page).toHaveURL(/\/page\/2\?scheme=qpc$/)
 })
 
 test('new memorization renders its own section and walks the front forward', async ({ page }) => {

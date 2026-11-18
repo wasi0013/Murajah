@@ -1,6 +1,6 @@
-import { computed, type Ref } from 'vue'
+import { computed, ref, watch, type Ref } from 'vue'
 import { useLocalDay } from './useLocalDay'
-import { useProgressStore } from '@/stores/progress'
+import { useProgressStore, TOTAL_PAGES } from '@/stores/progress'
 import { usePlanStore } from '@/stores/plan'
 import { useMistakesStore } from '@/stores/mistakes'
 import { useQuizStore } from '@/stores/quiz'
@@ -9,7 +9,7 @@ import { useHabitVersesStore } from '@/stores/habitVerses'
 import { usePartialProgressStore } from '@/stores/partialProgress'
 import { useJournalStore } from '@/stores/journal'
 import { generateDailyTasks } from '@/core/memorization/dailyTasks'
-import { advanceMemorizationPage } from '@/core/memorization/planBuilder'
+import { syncExternalMemorization } from '@/core/memorization/planBuilder'
 import { getHabit, getTodayDate, type HabitDef } from '@/core/memorization/streaks'
 import { isFullyMarked, describeDelta } from '@/core/memorization/partialProgress'
 import type { ReviewRating } from '@/core/memorization/reviewScheduler'
@@ -23,6 +23,13 @@ const RECITE_AYAHS_HABIT = 'recite-ayahs'
 export interface UseTodayOptions {
   /** The clock. Defaults to the shared local-day clock; inject a ref in tests. */
   today?: Ref<Date>
+  /**
+   * True once every store the task set reads from has hydrated. Until then the
+   * day is not reconciled on its own (see `reconcileDay`), since a half-loaded
+   * task set says nothing true about the day. Opt-in: without it (MarkPageView,
+   * which never waits on progress) the day is never reconciled.
+   */
+  ready?: Ref<boolean>
 }
 
 /**
@@ -54,7 +61,7 @@ export function useToday(opts: UseTodayOptions = {}) {
   const record = computed(() => dayLog.byDate.get(date.value))
 
   const tasks = computed(() =>
-    plan.config
+    plan.config && plan.scopeReady
       ? generateDailyTasks({
           scopePages: plan.scopePages,
           memorized: progress.memorized,
@@ -70,6 +77,7 @@ export function useToday(opts: UseTodayOptions = {}) {
             weak: record.value?.weak ?? [],
           },
           today: today.value,
+          maxPage: TOTAL_PAGES,
         })
       : null,
   )
@@ -132,6 +140,42 @@ export function useToday(opts: UseTodayOptions = {}) {
   }
 
   /**
+   * The rotation only advances once the whole day's chunk is done. A partial day
+   * just leaves the cursor where it was, so tomorrow resumes the same chunk instead
+   * of skipping ahead. Guarded by `lastAdvanceDate` so this fires once per day.
+   */
+  function advanceRevisionIfDone(): void {
+    if (
+      revision.value.length > 0 &&
+      revision.value.every((p) => isDone('revision', p)) &&
+      plan.config?.revisionCursor?.lastAdvanceDate !== date.value
+    ) {
+      plan.update({ revisionCursor: advanceRevisionCursor(revision.value, date.value) })
+    }
+  }
+
+  /**
+   * Catch the day up when the task set changes without a tap: a lower pace saved
+   * from plan setup, a weak page read back above the threshold in the reader, a
+   * page unmarked in Progress. Any of those can leave every remaining task done,
+   * and nothing else would credit the streak or move the rotation on. Only ever
+   * credits the day: a finished day is not taken back because more work showed up.
+   */
+  function reconcileDay(): void {
+    advanceRevisionIfDone()
+    if (allDone.value && !record.value?.completed) dayLog.setCompleted(date.value, true)
+  }
+
+  const ready = opts.ready ?? ref(false)
+  watch(
+    [ready, allDone, () => revision.value.every((p) => isDone('revision', p))],
+    () => {
+      if (ready.value) reconcileDay()
+    },
+    { immediate: true },
+  )
+
+  /**
    * Finish a task. A clean recall (`perfect`/`good`) advances the schedule and pays
    * the reward; `needs_work` also docks strength and resets the interval, so the page
    * comes back tomorrow. New memorization additionally marks the page memorized and
@@ -147,27 +191,48 @@ export function useToday(opts: UseTodayOptions = {}) {
       rewarded.add(key(section, page))
 
       if (section === 'newMemorization') {
-        plan.update({ newFront: advanceMemorizationPage(plan.newFront, progress.memorized) })
+        // Rescan from the front rather than stepping past it: with more than one
+        // new page a day, finishing a later page first must not skip the front.
+        plan.update({
+          newFront: syncExternalMemorization(plan.newFront, progress.memorized, { maxPage: TOTAL_PAGES }),
+        })
       }
     }
 
     dayLog.setPageDone(date.value, section, page, true)
 
-    // The rotation only advances once the whole day's chunk is done — a partial
-    // day just leaves the cursor where it was, so tomorrow resumes the same chunk
-    // instead of skipping ahead. Guarded by `lastAdvanceDate` so this only fires
-    // once per day even as `complete` keeps getting called for other sections.
-    if (
-      section === 'revision' &&
-      revision.value.length > 0 &&
-      revision.value.every((p) => isDone('revision', p)) &&
-      plan.config?.revisionCursor?.lastAdvanceDate !== date.value
-    ) {
-      plan.update({ revisionCursor: advanceRevisionCursor(revision.value, date.value) })
-    }
+    if (section === 'revision') advanceRevisionIfDone()
 
     syncCompleted()
     return true
+  }
+
+  /**
+   * A revision done outside Today ticks off that page's revision or weak task:
+   * Progress's "Revised today", or reading the page in the reader long enough to
+   * count as a review. `record` is that action's own review write. It has already
+   * paid the reward and moved the schedule, so the task is only marked done here
+   * and nothing is paid twice (a later tap on the row is a no-op, like any done
+   * task).
+   *
+   * The lane is looked up before `record` runs. The review lowers the page's
+   * weakness, which can drop it out of the weak lane, and only a weak page marked
+   * done stays listed there. Does nothing beyond `record` until `ready` is true,
+   * since a half-loaded task set could tick the wrong row.
+   */
+  function creditOutsideRevision(page: number, record: () => void): void {
+    const section: DaySection | null = !ready.value
+      ? null
+      : revision.value.includes(page)
+        ? 'revision'
+        : weakReinforcement.value.includes(page)
+          ? 'weak'
+          : null
+    record()
+    if (!section || isDone(section, page)) return
+    rewarded.add(key(section, page))
+    dayLog.setPageDone(date.value, section, page, true)
+    reconcileDay()
   }
 
   /** Shorthand for the reader's "Mark mistake" action on a revision task. */
@@ -279,6 +344,7 @@ export function useToday(opts: UseTodayOptions = {}) {
     completionPercentage,
     allDone,
     complete,
+    creditOutsideRevision,
     markMistake,
     markPartialProgress,
     toggleHabit,

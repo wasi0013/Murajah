@@ -5,6 +5,7 @@ import {
   applyJournalEvent,
   loadJournalEntry,
   loadJournalRange,
+  mergeJournal,
   JOURNAL_NOTE_MAX_LEN,
   type JournalEntry,
   type JournalEvent,
@@ -89,7 +90,7 @@ export const useJournalStore = defineStore('journal', () => {
    */
   async function loadOne(date: string): Promise<void> {
     if (byDate.has(date)) return
-    byDate.set(date, await loadJournalEntry(date))
+    absorb(date, await loadJournalEntry(date))
   }
 
   /** Fetch one calendar month's entries (1–12) and merge them into `byDate`. */
@@ -98,7 +99,23 @@ export const useJournalStore = defineStore('journal', () => {
     const lastDay = new Date(year, month, 0).getDate() // day 0 of next month = last day of this one
     const end = `${year}-${pad2(month)}-${pad2(lastDay)}`
     const range = await loadJournalRange(start, end)
-    for (const [date, entry] of range) byDate.set(date, entry)
+    for (const [date, entry] of range) absorb(date, entry)
+  }
+
+  /**
+   * Fold a stored entry into memory. A resident entry can be newer than disk (a
+   * note typed while the read was in flight, or one whose debounced save hasn't
+   * landed yet), so the disk copy never simply replaces it: the two merge by the
+   * backup-import rules (`mergeJournal`: the later `noteUpdatedAt` wins, events
+   * union by id). Merged in place, so a view holding the entry keeps it.
+   */
+  function absorb(date: string, stored: JournalEntry): void {
+    const resident = byDate.get(date)
+    if (!resident) {
+      byDate.set(date, stored)
+      return
+    }
+    Object.assign(resident, mergeJournal(new Map([[date, resident]]), new Map([[date, stored]])).get(date)!)
   }
 
   /** Replace the whole in-memory log (the backup-merge path, 12.6, only). */

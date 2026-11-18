@@ -13,6 +13,7 @@ import {
   type StrengthRank,
 } from '@/core/memorization/strengthBands'
 import { createLevelEditController } from '@/core/memorization/levelEditController'
+import { useOutsideRevisionCredit } from '@/composables/useOutsideRevisionCredit'
 import { useI18n } from '@/core/i18n'
 import Icon from '@/components/Icon.vue'
 import Toggle from '@/components/Toggle.vue'
@@ -38,6 +39,7 @@ const emit = defineEmits<{ 'update:page': [number | null] }>()
 const { t, locale } = useI18n()
 const router = useRouter()
 const progress = useProgressStore()
+const outside = useOutsideRevisionCredit()
 
 const sheetOpen = computed({
   get: () => props.page !== null,
@@ -47,7 +49,7 @@ const sheetOpen = computed({
 })
 
 function openInReader(page: number) {
-  void router.push(readerLink({ page }))
+  void router.push(readerLink({ page, scheme: 'qpc' }))
 }
 
 // —— Memorization level (7-band dropdown, replaces the raw-number stepper) ——
@@ -159,7 +161,8 @@ function recordRevisedToday(): void {
   const page = props.page
   if (page === null) return
   levelEdits.cancel(page)
-  progress.recordPerfectRevision(page)
+  // Also ticks the page's revision task on Today, if it has one.
+  outside.credit(page, () => progress.recordPerfectRevision(page))
 }
 </script>
 

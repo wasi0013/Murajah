@@ -64,7 +64,8 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 describe('useReaderPersistence', () => {
   it('debounce-persists changes and rehydrates into a fresh store', async () => {
     const r = useReaderStore()
-    const { dispose } = useReaderPersistence(r)
+    const { hydrate, dispose } = useReaderPersistence(r)
+    await hydrate() // ReaderView hydrates on mount; saves wait for it
 
     r.goToPage(200)
     r.setLayout('indopak', 205)

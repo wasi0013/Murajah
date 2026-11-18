@@ -44,6 +44,7 @@ describe('useAudioPersistence', () => {
   it('persists a preference change (debounced) and hydrates it back', async () => {
     const store = useAudioStore()
     const p = useAudioPersistence(store)
+    await p.hydrate() // every mount point hydrates first; saves wait for it
     store.grain = 'page'
     store.verseReciterId = 'ali_jaber'
     store.speed = 0.75
@@ -64,6 +65,7 @@ describe('useAudioPersistence', () => {
   it('persists repeat-count, spaced-drill, autoplay-next, and loop-playlist (bug: these used to silently reset every reload)', async () => {
     const store = useAudioStore()
     const p = useAudioPersistence(store)
+    await p.hydrate() // every mount point hydrates first; saves wait for it
     store.repeatCount = 3
     store.spaced = true
     store.autoNext = false
@@ -100,6 +102,7 @@ describe('useAudioPersistence', () => {
   it('round-trips the last-listened scope', async () => {
     const store = useAudioStore()
     const p = useAudioPersistence(store)
+    await p.hydrate() // every mount point hydrates first; saves wait for it
     store.lastListenScope = { kind: 'surah', surah: 25 }
     await tick(360)
     p.dispose()
@@ -113,6 +116,7 @@ describe('useAudioPersistence', () => {
   it('never persists transient playback state', async () => {
     const store = useAudioStore()
     const p = useAudioPersistence(store)
+    await p.hydrate() // every mount point hydrates first; saves wait for it
     store.index = 5
     store.currentTime = 42
     await tick(360)
@@ -125,6 +129,7 @@ describe('useAudioPersistence', () => {
   it('flushes a still-debounced change on dispose instead of dropping it (BUG: closing the mini-player right after toggling loop-list silently discarded it)', async () => {
     const store = useAudioStore()
     const p = useAudioPersistence(store)
+    await p.hydrate() // every mount point hydrates first; saves wait for it
     store.loopPlaylist = true
     await nextTick() // let the watcher's (pre-flush, not synchronous) callback run
     p.dispose() // well within the 300ms debounce — nothing has saved yet

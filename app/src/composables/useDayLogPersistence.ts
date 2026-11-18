@@ -1,8 +1,7 @@
 import { effectScope, watch } from 'vue'
 import { useDayLogStore } from '@/stores/dayLog'
-import { loadDayLog, saveDayLog } from '@/core/storage/userData'
-
-const DEBOUNCE_MS = 300
+import { loadDayLog, saveDayLog, type DayLog } from '@/core/storage/userData'
+import { debouncedSave, type DebouncedSave } from '@/core/storage/pendingSaves'
 
 /**
  * Binds the day log to IndexedDB (the `dayLog` key): a debounced watch persists
@@ -33,30 +32,40 @@ const DEBOUNCE_MS = 300
  * with — only a real mount-unmount-mount sequence surfaces it (see
  * `tests/e2e/mark-page.spec.ts`, which is what caught this).
  */
-let hydrated: Promise<void> | null = null
+let hydrated: Promise<boolean> | null = null
 let stopWatcher: (() => void) | null = null
-let saveTimer: ReturnType<typeof setTimeout> | undefined
+let saver: DebouncedSave<DayLog> | null = null
 
 export function useDayLogPersistence(dayLog = useDayLogStore()) {
-  function hydrate(): Promise<void> {
+  /** Resolves whether the stored state was loaded (and saving is on). */
+  function hydrate(): Promise<boolean> {
     // Start the watcher before the load resolves — a change landing mid-flight
     // still gets captured (worst case it schedules a save of what `setAll` is
     // about to overwrite anyway), never lost.
     if (!stopWatcher) {
       const scope = effectScope(true)
+      const save = (saver = debouncedSave(saveDayLog, { open: false }))
       stopWatcher = () => scope.stop()
       scope.run(() => {
         watch(
           () => dayLog.snapshot(),
-          (snap) => {
-            clearTimeout(saveTimer)
-            saveTimer = setTimeout(() => void saveDayLog(snap), DEBOUNCE_MS)
-          },
+          (snap) => save.schedule(snap),
           { deep: true },
         )
       })
     }
-    return (hydrated ??= loadDayLog().then((log) => dayLog.setAll(log)))
+    return (hydrated ??= loadDayLog({ strict: true }).then(
+      (log) => {
+        dayLog.setAll(log)
+        saver?.open()
+        return true
+      },
+      (err) => {
+        hydrated = null
+        console.error('The day log could not be loaded; saving is paused', err)
+        return false
+      },
+    ))
   }
 
   function dispose(): void {
@@ -71,5 +80,6 @@ export function __resetDayLogPersistence(): void {
   stopWatcher?.()
   stopWatcher = null
   hydrated = null
-  clearTimeout(saveTimer)
+  saver?.cancel()
+  saver = null
 }

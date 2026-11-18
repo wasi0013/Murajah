@@ -80,8 +80,10 @@ export function memorizationStats(params: {
 }): MemorizationStats {
   const { memorized, strength, mistakes, hasanah, totalPages } = params
   const memorizedCount = memorized.size
+  // Memorized pages only: a cleared page keeps its strength for a later re-mark,
+  // and counting it here inflated the average over the memorized count.
   let strengthSum = 0
-  for (const n of strength.values()) strengthSum += n
+  for (const page of memorized) strengthSum += strength.get(page) ?? 0
   return {
     memorizedCount,
     totalPages,
@@ -162,6 +164,9 @@ export function juzBandSegments(
 
   const counts = new Map<StrengthRank, number>()
   for (const page of group.pages) {
+    // A cleared page keeps its strength (so a re-mark doesn't start over), but it
+    // is not memorized, and the bar must agree with the "X of Y memorized" count.
+    if (!memorized.has(page)) continue
     const level = effectiveRank(
       memorized.has(page),
       strength.get(page) ?? 0,

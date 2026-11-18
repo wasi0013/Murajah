@@ -6,6 +6,7 @@ import type { DataClient } from '@/core/data'
 import type { NavIndex } from '@/core/data/types'
 import { getDataClient } from '@/core/data'
 import { loadMistakes, saveMistakes } from '@/core/storage/userData'
+import { debouncedSave } from '@/core/storage/pendingSaves'
 
 /**
  * Binds the mistakes store to the reader and to persistence. Marking always
@@ -13,6 +14,9 @@ import { loadMistakes, saveMistakes } from '@/core/storage/userData'
  * that's the current page; in Indopak it's resolved from the QPC nav index
  * (the ayah's page), so Indopak marks land in the same keyspace as legacy/QPC
  * data. Display is page-agnostic (global id membership), so it just works.
+ * When the QPC index can't be loaded, a tap in Indopak marks nothing: the
+ * Indopak page number names different verses, so the mark and its strength
+ * penalty would land on the wrong page.
  */
 export function useMistakes(
   reader: ReturnType<typeof useReaderStore>,
@@ -41,28 +45,32 @@ export function useMistakes(
    * un-marking never restores it (strength only rises via a clean recitation).
    */
   async function markWord(location: string, wordId: number): Promise<void> {
-    const qpcPage =
-      reader.layout === 'qpc' ? reader.page : ((await qpcPageFor(location)) ?? reader.page)
+    const qpcPage = reader.layout === 'qpc' ? reader.page : await qpcPageFor(location)
+    if (qpcPage === undefined) return
     const marked = store.toggle(qpcPage, wordId)
     if (marked) progress.penalizeMistake(qpcPage)
   }
 
+  /** Saves wait for this to succeed, so a failed read is never followed by a wiping save. */
   async function hydrate(): Promise<void> {
-    const map = await loadMistakes()
-    if (map.size) store.setAll(map)
+    try {
+      const map = await loadMistakes({ strict: true })
+      if (map.size) store.setAll(map)
+      saver.open()
+    } catch (err) {
+      console.error('Mistakes could not be loaded; saving is paused', err)
+    }
   }
 
-  let timer: ReturnType<typeof setTimeout> | undefined
+  const saver = debouncedSave(saveMistakes, { open: false })
   const stop = watch(
     () => store.snapshot(),
-    (snap) => {
-      clearTimeout(timer)
-      timer = setTimeout(() => void saveMistakes(snap), 300)
-    },
+    (snap) => saver.schedule(snap),
   )
 
+  /** Flushes a still-debounced write: a mark made just before leaving the reader is kept. */
   function dispose(): void {
-    clearTimeout(timer)
+    saver.dispose()
     stop()
   }
 

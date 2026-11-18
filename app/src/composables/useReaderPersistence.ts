@@ -1,11 +1,11 @@
 import { watch } from 'vue'
 import type { useReaderStore } from '@/stores/reader'
 import { getPref, setPref } from '@/core/storage/prefs'
+import { debouncedSave } from '@/core/storage/pendingSaves'
 
 type ReaderStore = ReturnType<typeof useReaderStore>
 
 const PREF_KEY = 'reader'
-const DEBOUNCE_MS = 300
 
 /**
  * Binds a reader store to the prefs KV: `hydrate()` applies the saved view
@@ -13,6 +13,11 @@ const DEBOUNCE_MS = 300
  * data/font await window, so there's no visible flash), and a debounced watch
  * persists changes off the render path. Best-effort — storage errors never
  * surface to the reader.
+ *
+ * Saves wait for `hydrate()` to read the stored prefs, so a failed read isn't
+ * followed by a save of the defaults over them. `dispose()` writes a change still
+ * inside the debounce window instead of dropping it, so a page turn or a layout
+ * switch just before leaving the reader is kept.
  */
 export function useReaderPersistence(reader: ReaderStore) {
   /**
@@ -22,22 +27,27 @@ export function useReaderPersistence(reader: ReaderStore) {
    * The last page is only meaningful for the bare reader home (`/`).
    */
   async function hydrate({ skipPage = false }: { skipPage?: boolean } = {}): Promise<void> {
-    const saved = await getPref<Parameters<ReaderStore['restore']>[0]>(PREF_KEY)
-    if (!saved) return
-    reader.restore(skipPage ? { ...saved, page: undefined } : saved)
+    let saved: Parameters<ReaderStore['restore']>[0] | undefined
+    try {
+      saved = await getPref(PREF_KEY, { strict: true })
+    } catch (err) {
+      console.error('Reader settings could not be loaded; saving is paused', err)
+      return
+    }
+    if (saved) reader.restore(skipPage ? { ...saved, page: undefined } : saved)
+    saver.open()
   }
 
-  let timer: ReturnType<typeof setTimeout> | undefined
+  const saver = debouncedSave((snap: ReturnType<ReaderStore['snapshot']>) => setPref(PREF_KEY, snap), {
+    open: false,
+  })
   const stop = watch(
     () => reader.snapshot(),
-    (snap) => {
-      clearTimeout(timer)
-      timer = setTimeout(() => void setPref(PREF_KEY, snap), DEBOUNCE_MS)
-    },
+    (snap) => saver.schedule(snap),
   )
 
   function dispose(): void {
-    clearTimeout(timer)
+    saver.dispose()
     stop()
   }
 

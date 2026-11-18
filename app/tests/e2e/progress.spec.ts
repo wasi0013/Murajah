@@ -339,7 +339,7 @@ test('a recently-memorized chip opens that page and deep-links into the reader',
   // Opens the per-page sheet, whose "Open in reader" deep-links /page/2.
   await expect(page.getByRole('dialog', { name: 'Page 2' })).toBeVisible()
   await page.getByRole('button', { name: 'Open in reader' }).click()
-  await expect(page).toHaveURL(/\/page\/2$/)
+  await expect(page).toHaveURL(/\/page\/2\?scheme=qpc$/)
 })
 
 // —— Analytics tabs (Phase 9.2) ————————————————————————————————————
@@ -360,7 +360,7 @@ test('the Juz and Pages tabs render the ported analytics', async ({ page }) => {
   await page.getByRole('radio', { name: 'Pages', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Page 1: not started' })).toBeVisible()
   await page.getByRole('button', { name: 'Page 42: not started' }).click()
-  await expect(page).toHaveURL(/\/page\/42$/)
+  await expect(page).toHaveURL(/\/page\/42\?scheme=qpc$/)
 })
 
 // The progress chrome must be axe-clean in all three themes. Colour is never the

@@ -80,7 +80,7 @@ const hasAnything = computed(() => {
 
 function openPage(page: number) {
   open.value = false
-  void router.push(readerLink({ page }))
+  void router.push(readerLink({ page, scheme: 'qpc' }))
 }
 
 // —— Reflection note (12.5.1): editable for any day, autosaved (debounced) ——

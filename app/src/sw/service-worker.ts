@@ -109,10 +109,16 @@ const rejectHtml = {
 // Registered BEFORE the general /data/ and /fonts/ routes below — Workbox
 // routing is first-match-wins, so the two manifest files never fall through to
 // the generic (now cache-first) routes. Short network timeout: fast on a live
-// connection, falls back to cache only when truly offline.
+// connection, falls back to cache only when truly offline. `rejectHtml` here
+// too: a manifest URL that falls through to the SPA shell would otherwise cache
+// that HTML and serve it as the manifest every time the device is offline.
 registerRoute(
   ({ url }) => isManifestRequest(url),
-  new NetworkFirst({ cacheName: 'murajah-app-manifest', networkTimeoutSeconds: NETWORK_TIMEOUT_SECONDS }),
+  new NetworkFirst({
+    cacheName: 'murajah-app-manifest',
+    networkTimeoutSeconds: NETWORK_TIMEOUT_SECONDS,
+    plugins: [rejectHtml],
+  }),
 )
 
 // cacheName bumped to -v3 (was stale-while-revalidate -v2): abandons any
@@ -129,6 +135,17 @@ registerRoute(
   ({ url }) => isAppFontsRequest(url),
   new CacheFirst({ cacheName: 'murajah-app-fonts-v3', plugins: [rejectHtml] }),
 )
+
+/**
+ * Caches earlier versions of this worker wrote and nothing reads any more. Named
+ * one by one rather than "everything not current": Workbox's precache bucket
+ * has its own name and must survive.
+ */
+const RETIRED_CACHES = ['murajah-app-data', 'murajah-app-fonts', 'murajah-app-data-v2', 'murajah-app-fonts-v2']
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(Promise.all(RETIRED_CACHES.map((name) => caches.delete(name))))
+})
 
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'SKIP_WAITING') self.skipWaiting()

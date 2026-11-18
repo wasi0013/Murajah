@@ -52,13 +52,14 @@ describe('daysSince', () => {
   })
 
   it('returns 0 for the same day', () => {
-    expect(daysSince('2026-08-23', new Date('2026-08-23T15:00:00Z'))).toBe(0)
+    expect(daysSince('2026-08-23', new Date('2026-08-23T15:00:00'))).toBe(0)
   })
 
-  it('returns the exact day count for a known past date, UTC-anchored (no DST drift)', () => {
+  it('returns the exact day count for a known past date, by local calendar date (no DST drift)', () => {
     // Spans a US DST transition (2026-03-08) — must still be exactly 10 days.
-    expect(daysSince('2026-03-01', new Date('2026-03-11T00:00:00Z'))).toBe(10)
-    expect(daysSince('2025-08-23', new Date('2026-08-23T00:00:00Z'))).toBe(365)
+    // Local times, not UTC instants: `lastReviewDate` is a local calendar date.
+    expect(daysSince('2026-03-01', new Date('2026-03-11T00:00:00'))).toBe(10)
+    expect(daysSince('2025-08-23', new Date('2026-08-23T00:00:00'))).toBe(365)
   })
 })
 

@@ -3,9 +3,9 @@ import { ref, watch } from 'vue'
 import type { Layout } from '@/core/data/types'
 import { recordVisit, sanitizeTrail, type TrailEntry } from '@/core/navigation/readingTrail'
 import { getPref, setPref } from '@/core/storage/prefs'
+import { debouncedSave } from '@/core/storage/pendingSaves'
 
 const PREF_KEY = 'readingTrail'
-const DEBOUNCE_MS = 300
 
 /**
  * One trail per page-numbering scheme: `qpc` is shared by the reader's Uthmani
@@ -30,26 +30,30 @@ export const useReadingTrailStore = defineStore('readingTrail', () => {
   /**
    * Load the saved trails once per store (memoized — the reader and mushaf both
    * call it). Visits wait on this, so a first visit can neither be overwritten by
-   * the load nor save a one-entry trail over the stored one.
+   * the load nor save a one-entry trail over the stored one. A read that fails
+   * starts no save watcher at all (saving would replace the stored trails with
+   * this session's), and is forgotten so the next visit's hydrate retries it.
    */
   function hydrate(): Promise<void> {
     hydrated ??= (async () => {
-      const saved = await getPref<Partial<Record<TrailScheme, unknown>>>(PREF_KEY).catch(() => undefined)
+      let saved: Partial<Record<TrailScheme, unknown>> | undefined
+      try {
+        saved = await getPref(PREF_KEY, { strict: true })
+      } catch (err) {
+        hydrated = null
+        console.error('Reading trails could not be loaded; saving is paused', err)
+        return
+      }
       if (saved) {
         trails.value = { qpc: sanitizeTrail(saved.qpc), indopak: sanitizeTrail(saved.indopak) }
       }
-      watch(
-        trails,
-        (value) => {
-          clearTimeout(timer)
-          timer = setTimeout(() => void setPref(PREF_KEY, structuredCloneable(value)), DEBOUNCE_MS)
-        },
-        { deep: true },
+      const saver = debouncedSave((value: Record<TrailScheme, TrailEntry[]>) =>
+        setPref(PREF_KEY, structuredCloneable(value)),
       )
+      watch(trails, (value) => saver.schedule(value), { deep: true })
     })()
     return hydrated
   }
-  let timer: ReturnType<typeof setTimeout> | undefined
 
   function apply(scheme: TrailScheme, page: number) {
     const result = recordVisit(trails.value[scheme], page, Date.now())

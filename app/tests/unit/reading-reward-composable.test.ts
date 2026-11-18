@@ -42,6 +42,25 @@ describe('useReadingReward (wired)', () => {
     w.unmount()
   })
 
+  it('the session’s one review goes through the credit hook, so Today can tick the page off', () => {
+    const page = ref<number | undefined>(50)
+    const credited: number[] = []
+    const Comp = defineComponent({
+      setup() {
+        useReadingReward(page, () => 100, (p, record) => {
+          credited.push(p)
+          record()
+        })
+        return () => null
+      },
+    })
+    const w = mount(Comp)
+    vi.advanceTimersByTime(250_000) // both thresholds, still one review
+    expect(credited).toEqual([50])
+    expect(useProgressStore().reviewData.get(50)?.reviewCount).toBe(1)
+    w.unmount()
+  })
+
   it('does not accrue while the tab is hidden/blurred', () => {
     const page = ref<number | undefined>(50)
     const w = harness(page, 100)

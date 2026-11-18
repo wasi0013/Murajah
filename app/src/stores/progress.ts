@@ -18,6 +18,8 @@ import {
 import { useJournalStore } from '@/stores/journal'
 import { useSettingsStore } from '@/stores/settings'
 import type { JournalEvent } from '@/core/storage/journalStorage'
+import { getTodayDate } from '@/core/memorization/streaks'
+import { useLocalDay } from '@/composables/useLocalDay'
 
 /** Canonical Madani mushaf page count — memorization is tracked in this scheme. */
 export const TOTAL_PAGES = 604
@@ -179,6 +181,13 @@ export const useProgressStore = defineStore('progress', () => {
    * anything else in this store, so this can't become the one exception that
    * turns them async.
    */
+  /**
+   * The day a journal event belongs to: the shared local-day clock Today runs on,
+   * not the wall clock, so an event lands on the same day as the task that caused
+   * it even when the midnight rollover tick ran late.
+   */
+  const journalDate = (): string => getTodayDate(useLocalDay().value)
+
   function recordBandChange(page: number, fromRank: StrengthRank, toRank: StrengthRank): void {
     if (fromRank === toRank) return
     const createdAt = new Date().toISOString()
@@ -190,7 +199,7 @@ export const useProgressStore = defineStore('progress', () => {
       toRank,
       createdAt,
     }
-    journal.addEvent(todayISODate(), event)
+    journal.addEvent(journalDate(), event)
   }
 
   /**
@@ -357,7 +366,7 @@ export const useProgressStore = defineStore('progress', () => {
     if (creditedCount > 0) {
       const createdAt = new Date().toISOString()
       const event: JournalEvent = { id: `bulk-memorized:${createdAt}`, type: 'bulk-memorized', count: creditedCount, createdAt }
-      journal.addEvent(todayISODate(), event)
+      journal.addEvent(journalDate(), event)
     }
   }
 

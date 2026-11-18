@@ -13,6 +13,7 @@ import { useMushafQuickJump } from '@/composables/useMushafQuickJump'
 import { useMushafLocation } from '@/composables/useMushafLocation'
 import { useProgressPersistence } from '@/composables/useProgressPersistence'
 import { useReadingReward } from '@/composables/useReadingReward'
+import { useOutsideRevisionCredit } from '@/composables/useOutsideRevisionCredit'
 import { lazyComponent, prefetchComponent } from '@/composables/lazyComponent'
 import { getPageHasanah } from '@/core/memorization/pageHasanah.js'
 import { keyToPageDelta } from '@/core/reader/keyboard'
@@ -91,7 +92,7 @@ const { juz, surahName } = useMushafLocation(store)
 
 // Reading-time hasanah (mushaf pages are already the canonical 604 scheme).
 const progressPersistence = useProgressPersistence()
-useReadingReward(() => store.page, getPageHasanah)
+useReadingReward(() => store.page, getPageHasanah, useOutsideRevisionCredit().credit)
 
 const paletteOpen = ref(false)
 

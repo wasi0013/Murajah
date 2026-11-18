@@ -4,7 +4,7 @@ import { INITIAL_REVISION_CURSOR, type RevisionCursor } from '@/core/memorizatio
 import type { PlaybackScope } from '@/core/audio/scope'
 import type { PageHighlightSpec } from '@/core/navigation/previewRoute'
 import { MEMORIZED_FLOOR_STRENGTH } from '@/core/memorization/strengthBands'
-import { idbCount, idbGet, openDb, txDone } from './idb'
+import { idbCount, idbGet, storeConnection, type WriteClaim } from './idb'
 
 /**
  * Persistence for migratable user data (mistakes now; memorized pages, perfect
@@ -124,17 +124,59 @@ export interface Progress {
   memorizedAt: Map<number, string>
 }
 
-let dbPromise: Promise<IDBDatabase> | null = null
-/** Exported so `journalStorage.ts` reuses this exact singleton connection —
- * calling this function from either module resolves the same cached
- * `dbPromise`, preserving the "one shared connection" invariant. */
-export function db(): Promise<IDBDatabase> {
-  if (!dbPromise) {
-    dbPromise = openDb(DB_NAME, DB_VERSION, (d) => {
-      if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE)
-    })
+/** The shared connection (see `storeConnection`). Exported so `journalStorage.ts`
+ * goes through this exact connection and object store, never a second one. */
+export const userDataStore = storeConnection(DB_NAME, DB_VERSION, STORE)
+
+/**
+ * A stored key that exists but couldn't be read. Every loader below normally
+ * answers a failed read with the empty value, which is right for display but
+ * fatal if the caller then saves: the empty state goes straight over the real
+ * record. Anything that will write back what it loaded (the persistence
+ * composables, import, legacy recovery, export) passes `strict` and gets this
+ * instead, so it can hold off rather than overwrite.
+ */
+export class StorageReadError extends Error {
+  readonly key: string
+  constructor(key: string, cause: unknown) {
+    super(`Could not read "${key}" from storage`, { cause })
+    this.name = 'StorageReadError'
+    this.key = key
   }
-  return dbPromise
+}
+
+export interface LoadOptions {
+  /** Throw {@link StorageReadError} on a failed read instead of returning the empty value. */
+  strict?: boolean
+}
+
+export interface SaveOptions {
+  /** Write through a held {@link claimWrites} gate (import / recovery only). */
+  claim?: WriteClaim
+  /** Throw on failure instead of swallowing it. */
+  strict?: boolean
+}
+
+async function load<S, T>(key: string, decode: (stored: S | undefined) => T, opts: LoadOptions): Promise<T> {
+  try {
+    return decode(await userDataStore.read((s) => idbGet<S>(s, key)))
+  } catch (cause) {
+    if (opts.strict) throw new StorageReadError(key, cause)
+    return decode(undefined)
+  }
+}
+
+/** Put `value` under `key`, or delete the key when `value` is undefined. */
+async function save(key: string, value: unknown, opts: SaveOptions): Promise<void> {
+  try {
+    await userDataStore.write((store) => {
+      if (value === undefined) store.delete(key)
+      else store.put(value, key)
+    }, opts)
+  } catch (err) {
+    if (opts.strict) throw err
+    /* best-effort */
+  }
 }
 
 export function serializeMistakes(map: Map<number, Set<number>>): StoredMistakes {
@@ -151,27 +193,14 @@ export function deserializeMistakes(stored: StoredMistakes | undefined): Map<num
   return map
 }
 
-/** Load persisted mistakes (empty map if none / on error). */
-export async function loadMistakes(): Promise<Map<number, Set<number>>> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const stored = await idbGet<StoredMistakes>(tx.objectStore(STORE), MISTAKES_KEY)
-    await txDone(tx)
-    return deserializeMistakes(stored)
-  } catch {
-    return new Map()
-  }
+/** Load persisted mistakes (empty map if none / on error, unless `strict`). */
+export function loadMistakes(opts: LoadOptions = {}): Promise<Map<number, Set<number>>> {
+  return load(MISTAKES_KEY, deserializeMistakes, opts)
 }
 
 /** Persist mistakes (best-effort). */
-export async function saveMistakes(map: Map<number, Set<number>>): Promise<void> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).put(serializeMistakes(map), MISTAKES_KEY)
-    await txDone(tx)
-  } catch {
-    /* best-effort */
-  }
+export function saveMistakes(map: Map<number, Set<number>>, opts: SaveOptions = {}): Promise<void> {
+  return save(MISTAKES_KEY, serializeMistakes(map), opts)
 }
 
 export function serializeProgress(p: Progress): StoredProgress {
@@ -315,29 +344,17 @@ export function backfillReviewDates(
   return { progress: { ...progress, strength, reviewData }, changedCount }
 }
 
-/** Load persisted progress (empty if none / on error), backfilling missing review dates. */
-export async function loadProgress(): Promise<Progress> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const stored = await idbGet<StoredProgress>(tx.objectStore(STORE), PROGRESS_KEY)
-    await txDone(tx)
-    const { progress, changedCount } = backfillReviewDates(deserializeProgress(stored))
-    if (changedCount > 0) await saveProgress(progress)
-    return progress
-  } catch {
-    return deserializeProgress(undefined)
-  }
+/** Load persisted progress (empty if none / on error, unless `strict`), backfilling missing review dates. */
+export async function loadProgress(opts: LoadOptions = {}): Promise<Progress> {
+  const loaded = await load(PROGRESS_KEY, (stored: StoredProgress | undefined) => deserializeProgress(stored), opts)
+  const { progress, changedCount } = backfillReviewDates(loaded)
+  if (changedCount > 0) await saveProgress(progress)
+  return progress
 }
 
 /** Persist progress (best-effort). */
-export async function saveProgress(p: Progress): Promise<void> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).put(serializeProgress(p), PROGRESS_KEY)
-    await txDone(tx)
-  } catch {
-    /* best-effort */
-  }
+export function saveProgress(p: Progress, opts: SaveOptions = {}): Promise<void> {
+  return save(PROGRESS_KEY, serializeProgress(p), opts)
 }
 
 /**
@@ -462,29 +479,14 @@ export function deserializePlan(stored: StoredPlan | null | undefined): PlanConf
   }
 }
 
-/** Load the persisted plan (null if none / on error). */
-export async function loadPlan(): Promise<PlanConfig | null> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const stored = await idbGet<StoredPlan>(tx.objectStore(STORE), PLAN_KEY)
-    await txDone(tx)
-    return deserializePlan(stored)
-  } catch {
-    return null
-  }
+/** Load the persisted plan (null if none / on error, unless `strict`). */
+export function loadPlan(opts: LoadOptions = {}): Promise<PlanConfig | null> {
+  return load(PLAN_KEY, deserializePlan, opts)
 }
 
 /** Persist the plan, or clear it when null (best-effort). */
-export async function savePlan(p: PlanConfig | null): Promise<void> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    const store = tx.objectStore(STORE)
-    if (p) store.put(serializePlan(p), PLAN_KEY)
-    else store.delete(PLAN_KEY)
-    await txDone(tx)
-  } catch {
-    /* best-effort */
-  }
+export function savePlan(p: PlanConfig | null, opts: SaveOptions = {}): Promise<void> {
+  return save(PLAN_KEY, serializePlan(p) ?? undefined, opts)
 }
 
 export function serializeDayLog(log: DayLog): StoredDayLog {
@@ -519,27 +521,14 @@ export function deserializeDayLog(stored: StoredDayLog | undefined): DayLog {
   return map
 }
 
-/** Load the persisted day log (empty map if none / on error). */
-export async function loadDayLog(): Promise<DayLog> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const stored = await idbGet<StoredDayLog>(tx.objectStore(STORE), DAYLOG_KEY)
-    await txDone(tx)
-    return deserializeDayLog(stored)
-  } catch {
-    return new Map()
-  }
+/** Load the persisted day log (empty map if none / on error, unless `strict`). */
+export function loadDayLog(opts: LoadOptions = {}): Promise<DayLog> {
+  return load(DAYLOG_KEY, deserializeDayLog, opts)
 }
 
 /** Persist the day log (best-effort). */
-export async function saveDayLog(log: DayLog): Promise<void> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).put(serializeDayLog(log), DAYLOG_KEY)
-    await txDone(tx)
-  } catch {
-    /* best-effort */
-  }
+export function saveDayLog(log: DayLog, opts: SaveOptions = {}): Promise<void> {
+  return save(DAYLOG_KEY, serializeDayLog(log), opts)
 }
 
 /**
@@ -562,27 +551,14 @@ export function deserializeQuizAccuracy(stored: StoredQuizAccuracy | undefined):
   return map
 }
 
-/** Load persisted quiz accuracy (empty map if none / on error). */
-export async function loadQuizAccuracy(): Promise<Map<number, number[]>> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const stored = await idbGet<StoredQuizAccuracy>(tx.objectStore(STORE), QUIZ_KEY)
-    await txDone(tx)
-    return deserializeQuizAccuracy(stored)
-  } catch {
-    return new Map()
-  }
+/** Load persisted quiz accuracy (empty map if none / on error, unless `strict`). */
+export function loadQuizAccuracy(opts: LoadOptions = {}): Promise<Map<number, number[]>> {
+  return load(QUIZ_KEY, deserializeQuizAccuracy, opts)
 }
 
 /** Persist quiz accuracy (best-effort). */
-export async function saveQuizAccuracy(map: Map<number, number[]>): Promise<void> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).put(serializeQuizAccuracy(map), QUIZ_KEY)
-    await txDone(tx)
-  } catch {
-    /* best-effort */
-  }
+export function saveQuizAccuracy(map: Map<number, number[]>, opts: SaveOptions = {}): Promise<void> {
+  return save(QUIZ_KEY, serializeQuizAccuracy(map), opts)
 }
 
 /**
@@ -607,23 +583,14 @@ export interface StoredAudioPrefs {
   lastListenScope?: PlaybackScope
 }
 
-/** Load persisted audio prefs (empty object if none / on error). */
-export async function loadAudioPrefs(): Promise<StoredAudioPrefs> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const stored = await idbGet<StoredAudioPrefs>(tx.objectStore(STORE), AUDIO_KEY)
-    await txDone(tx)
-    return stored ?? {}
-  } catch {
-    return {}
-  }
+/** Load persisted audio prefs (empty object if none / on error, unless `strict`). */
+export function loadAudioPrefs(opts: LoadOptions = {}): Promise<StoredAudioPrefs> {
+  return load(AUDIO_KEY, (stored: StoredAudioPrefs | undefined) => stored ?? {}, opts)
 }
 
 /** Persist audio prefs (best-effort). Rebuilds a plain object (proxy-safe). */
-export async function saveAudioPrefs(prefs: StoredAudioPrefs): Promise<void> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    const plain: StoredAudioPrefs = {
+export function saveAudioPrefs(prefs: StoredAudioPrefs, opts: SaveOptions = {}): Promise<void> {
+  const plain: StoredAudioPrefs = {
       grain: prefs.grain,
       verseReciterId: prefs.verseReciterId,
       pageReciterId: prefs.pageReciterId,
@@ -633,13 +600,9 @@ export async function saveAudioPrefs(prefs: StoredAudioPrefs): Promise<void> {
       autoNext: prefs.autoNext,
       loopPlaylist: prefs.loopPlaylist,
       autoScroll: prefs.autoScroll,
-      lastListenScope: prefs.lastListenScope,
-    }
-    tx.objectStore(STORE).put(plain, AUDIO_KEY)
-    await txDone(tx)
-  } catch {
-    /* best-effort */
+    lastListenScope: prefs.lastListenScope,
   }
+  return save(AUDIO_KEY, plain, opts)
 }
 
 /**
@@ -654,26 +617,13 @@ export interface StoredLivePrefs {
 }
 
 /** Load persisted Live prefs (empty object if none / on error). */
-export async function loadLivePrefs(): Promise<StoredLivePrefs> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const stored = await idbGet<StoredLivePrefs>(tx.objectStore(STORE), LIVE_KEY)
-    await txDone(tx)
-    return stored ?? {}
-  } catch {
-    return {}
-  }
+export function loadLivePrefs(): Promise<StoredLivePrefs> {
+  return load(LIVE_KEY, (stored: StoredLivePrefs | undefined) => stored ?? {}, {})
 }
 
 /** Persist Live prefs (best-effort). */
-export async function saveLivePrefs(prefs: StoredLivePrefs): Promise<void> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).put({ lastChannel: prefs.lastChannel }, LIVE_KEY)
-    await txDone(tx)
-  } catch {
-    /* best-effort */
-  }
+export function saveLivePrefs(prefs: StoredLivePrefs): Promise<void> {
+  return save(LIVE_KEY, { lastChannel: prefs.lastChannel }, {})
 }
 
 /**
@@ -708,20 +658,23 @@ interface RecordingOnDisk {
   recordedAt: string
 }
 
-/** Load persisted recordings (empty array if none / on error). */
-export async function loadRecordings(): Promise<StoredRecording[]> {
+/** Load persisted recordings (empty array if none / on error, unless `strict`). */
+export async function loadRecordings(opts: LoadOptions = {}): Promise<StoredRecording[]> {
   try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const stored = await idbGet<(RecordingOnDisk | StoredRecording)[]>(
-      tx.objectStore(STORE),
-      RECORDINGS_KEY,
-    )
-    await txDone(tx)
-    if (!Array.isArray(stored)) return []
-    // Records saved before this fix are still `{ blob }` (Chromium only — it's
-    // the one engine the direct-Blob approach actually worked on) and pass
-    // through unchanged; new records are `{ data }` and get a Blob rebuilt.
-    return stored.map((r) =>
+    return await load(RECORDINGS_KEY, decodeRecordings, { strict: true })
+  } catch (err) {
+    console.error('loadRecordings failed', err)
+    if (opts.strict) throw err
+    return []
+  }
+}
+
+function decodeRecordings(stored: (RecordingOnDisk | StoredRecording)[] | undefined): StoredRecording[] {
+  if (!Array.isArray(stored)) return []
+  // Records saved before this fix are still `{ blob }` (Chromium only — it's
+  // the one engine the direct-Blob approach actually worked on) and pass
+  // through unchanged; new records are `{ data }` and get a Blob rebuilt.
+  return stored.map((r) =>
       'data' in r
         ? {
             id: r.id,
@@ -732,11 +685,7 @@ export async function loadRecordings(): Promise<StoredRecording[]> {
             recordedAt: r.recordedAt,
           }
         : r,
-    )
-  } catch (err) {
-    console.error('loadRecordings failed', err)
-    return []
-  }
+  )
 }
 
 /** Persist recordings (best-effort). Converts each blob to bytes — see `RecordingOnDisk`. */
@@ -752,9 +701,7 @@ export async function saveRecordings(recordings: readonly StoredRecording[]): Pr
         recordedAt: r.recordedAt,
       })),
     )
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).put(plain, RECORDINGS_KEY)
-    await txDone(tx)
+    await save(RECORDINGS_KEY, plain, { strict: true })
   } catch (err) {
     console.error('saveRecordings failed', err)
   }
@@ -766,31 +713,22 @@ export async function saveRecordings(recordings: readonly StoredRecording[]): Pr
  */
 export type StoredHabitVerseCursor = HabitVerseCursor
 
-/** Load the persisted cursor (the initial (never-started) cursor if none / on error). */
-export async function loadHabitVerseCursor(): Promise<StoredHabitVerseCursor> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const stored = await idbGet<StoredHabitVerseCursor>(tx.objectStore(STORE), HABIT_VERSES_KEY)
-    await txDone(tx)
-    return stored ?? { ...INITIAL_HABIT_VERSE_CURSOR }
-  } catch {
-    return { ...INITIAL_HABIT_VERSE_CURSOR }
-  }
+/** Load the persisted cursor (the initial (never-started) cursor if none / on error, unless `strict`). */
+export function loadHabitVerseCursor(opts: LoadOptions = {}): Promise<StoredHabitVerseCursor> {
+  return load(
+    HABIT_VERSES_KEY,
+    (stored: StoredHabitVerseCursor | undefined) => stored ?? { ...INITIAL_HABIT_VERSE_CURSOR },
+    opts,
+  )
 }
 
 /** Persist the cursor (best-effort). */
-export async function saveHabitVerseCursor(cursor: StoredHabitVerseCursor): Promise<void> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    const plain: StoredHabitVerseCursor = {
-      completedThrough: cursor.completedThrough,
-      lastAdvanceDate: cursor.lastAdvanceDate,
-    }
-    tx.objectStore(STORE).put(plain, HABIT_VERSES_KEY)
-    await txDone(tx)
-  } catch {
-    /* best-effort */
+export function saveHabitVerseCursor(cursor: StoredHabitVerseCursor): Promise<void> {
+  const plain: StoredHabitVerseCursor = {
+    completedThrough: cursor.completedThrough,
+    lastAdvanceDate: cursor.lastAdvanceDate,
   }
+  return save(HABIT_VERSES_KEY, plain, {})
 }
 
 /**
@@ -809,42 +747,21 @@ export interface StoredPartialProgress {
   marks: PageHighlightSpec[]
 }
 
-/** Load the persisted partial progress (`null` if none / on error). */
-export async function loadPartialProgress(): Promise<StoredPartialProgress | null> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const stored = await idbGet<StoredPartialProgress>(tx.objectStore(STORE), PARTIAL_PROGRESS_KEY)
-    await txDone(tx)
-    return stored ?? null
-  } catch {
-    return null
-  }
+/** Load the persisted partial progress (`null` if none / on error, unless `strict`). */
+export function loadPartialProgress(opts: LoadOptions = {}): Promise<StoredPartialProgress | null> {
+  return load(PARTIAL_PROGRESS_KEY, (stored: StoredPartialProgress | undefined) => stored ?? null, opts)
 }
 
 /** Persist partial progress, or clear it when null (best-effort). */
-export async function savePartialProgress(p: StoredPartialProgress | null): Promise<void> {
-  try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    const store = tx.objectStore(STORE)
-    if (p) {
-      // Rebuild plain objects/arrays — the store's values may be Vue reactive proxies.
-      store.put({ page: p.page, marks: p.marks.map((m) => ({ ...m })) }, PARTIAL_PROGRESS_KEY)
-    } else {
-      store.delete(PARTIAL_PROGRESS_KEY)
-    }
-    await txDone(tx)
-  } catch {
-    /* best-effort */
-  }
+export function savePartialProgress(p: StoredPartialProgress | null): Promise<void> {
+  // Rebuild plain objects/arrays — the store's values may be Vue reactive proxies.
+  return save(PARTIAL_PROGRESS_KEY, p ? { page: p.page, marks: p.marks.map((m) => ({ ...m })) } : undefined, {})
 }
 
 /** Whether any user data has ever been saved (a signal of prior app use). Errors read as `false`. */
 export async function hasAnyUserData(): Promise<boolean> {
   try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const count = await idbCount(tx.objectStore(STORE))
-    await txDone(tx)
-    return count > 0
+    return (await userDataStore.read((s) => idbCount(s))) > 0
   } catch {
     return false
   }
@@ -852,5 +769,5 @@ export async function hasAnyUserData(): Promise<boolean> {
 
 /** Test hook: drop the cached connection. */
 export function _resetUserDataDb(): void {
-  dbPromise = null
+  userDataStore.reset()
 }

@@ -124,6 +124,7 @@ async function confirmImport() {
     pending.value = null
     toast(t('settings.data.restored'), { variant: 'success' })
     // Reload so every store rehydrates from the imported data (this view holds none).
+    // The import keeps every other write blocked until then, so the toast can show.
     setTimeout(() => window.location.reload(), 600)
   } catch {
     importing.value = false

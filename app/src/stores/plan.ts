@@ -2,8 +2,12 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import type { PlanConfig, PlanPace } from '@/core/storage/userData'
 import { serializePlan } from '@/core/storage/userData'
-import { getPagesForJuz, totalPagesForLayout } from '@/core/memorization/planBuilder'
-import { useProgressStore } from './progress'
+import {
+  getPagesForJuz,
+  syncExternalMemorization,
+  totalPagesForLayout,
+} from '@/core/memorization/planBuilder'
+import { useProgressStore, TOTAL_PAGES } from './progress'
 
 /**
  * The single unified plan (Phase 5): one editable config = **scope** (which pages
@@ -24,8 +28,20 @@ export const usePlanStore = defineStore('plan', () => {
   const juzToPage = ref<Record<string, number>>({})
 
   const hasPlan = computed(() => config.value !== null)
-  const newFront = computed(() => config.value?.newFront ?? null)
+  /**
+   * The front as it stands against the memorized set: a front page memorized from
+   * anywhere else (Progress, a bulk mark, an import) is skipped here, so every
+   * surface agrees on which page is next. Capped at the canonical page count even
+   * for an Indopak-layout front, since `nextPage` is a canonical page.
+   */
+  const newFront = computed(() =>
+    syncExternalMemorization(config.value?.newFront ?? null, progress.memorized, { maxPage: TOTAL_PAGES }),
+  )
   const pace = computed(() => config.value?.pace ?? null)
+  /** False while a juz scope is waiting on the nav index; its pages are unknown until then. */
+  const scopeReady = computed(
+    () => config.value?.scope.kind !== 'juz' || Object.keys(juzToPage.value).length > 0,
+  )
 
   /** Pages in the plan's maintenance scope (sorted, canonical 604 scheme). */
   const scopePages = computed<number[]>(() => {
@@ -80,6 +96,7 @@ export const usePlanStore = defineStore('plan', () => {
     hasPlan,
     newFront,
     pace,
+    scopeReady,
     scopePages,
     create,
     update,

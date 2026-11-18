@@ -124,6 +124,19 @@ describe('useAudioEngine wiring', () => {
     expect(el().src).toBe('b.mp3')
   })
 
+  it('stays stopped after dispose, even though clearing the source fires `error`', () => {
+    // A real element fires `error` when `src` is cleared, which dispose() does.
+    // That used to reach onError, swap to the fallback URL and play it again.
+    const engine = useAudioEngine()
+    engine.setPlaylistAndPlay([item('a.mp3', 'a-fallback.mp3')])
+    const a = el()
+    a.play.mockClear()
+    engine.dispose()
+    a.fire('error')
+    expect(a.src).toBe('')
+    expect(a.play).not.toHaveBeenCalled()
+  })
+
   it('skips immediately when fallback equals primary (page mode has no alternate)', () => {
     const engine = useAudioEngine()
     const store = useAudioStore()

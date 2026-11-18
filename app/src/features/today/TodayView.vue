@@ -45,7 +45,15 @@ const progress = useProgressStore()
 const mistakes = useMistakesStore()
 const audio = useAudioStore()
 const recorder = useRecorderStore()
-const today = useToday()
+/** Flipped once every store the day's task set reads from has loaded (see onMounted). */
+const dataReady = ref(false)
+const today = useToday({ ready: dataReady })
+/**
+ * The task rows wait for `dataReady`, not just the plan. A row tapped before the
+ * day log and progress loaded was recorded in memory, then overwritten when the
+ * stored copy arrived, and the half-loaded list was wrong to begin with.
+ */
+const showTasks = computed(() => dataReady.value && plan.scopeReady)
 const streak = useStreak()
 const { t, locale } = useI18n()
 
@@ -63,17 +71,22 @@ const partialProgressPersistence = usePartialProgressPersistence()
 const milestones = useMilestones()
 
 onMounted(() => {
-  void mistakesPersistence.hydrate() // mistakes feed weakness scoring
-  void quizPersistence.hydrate() // quiz accuracy also feeds weakness scoring
-  void dayLogPersistence.hydrate() // the streak and today's checked state
-  void habitVersesPersistence.hydrate() // the habit builder's verse cursor
-  void partialProgressPersistence.hydrate() // the front-page line-fill visual
+  const planAndProgress = Promise.all([planPersistence.hydrate(), progressPersistence.hydrate()])
   // Milestones celebrate what's crossed from here on, so they can only be armed once
   // the plan (with the nav index) and progress are in. Arming against a half-loaded
   // set of memorized pages would congratulate the user for the rest of them arriving.
-  void Promise.all([planPersistence.hydrate(), progressPersistence.hydrate()]).then(() =>
-    milestones.arm(),
-  )
+  void planAndProgress.then((loaded) => loaded.every(Boolean) && milestones.arm())
+  // Ready only if every load succeeded. A store whose read failed doesn't save, so
+  // acting on the day then would write half of each change: the plan's front
+  // would move on while the page it passed was never stored as memorized.
+  void Promise.all([
+    planAndProgress,
+    mistakesPersistence.hydrate(), // mistakes feed weakness scoring
+    quizPersistence.hydrate(), // quiz accuracy also feeds weakness scoring
+    dayLogPersistence.hydrate(), // the streak and today's checked state
+  ]).then((loaded) => (dataReady.value = loaded.flat().every(Boolean)))
+  void habitVersesPersistence.hydrate() // the habit builder's verse cursor
+  void partialProgressPersistence.hydrate() // the front-page line-fill visual
 })
 onBeforeUnmount(() => {
   planPersistence.dispose()
@@ -101,7 +114,7 @@ function metaFor(page: number): string | undefined {
 }
 
 function openInReader(page: number) {
-  void router.push(readerLink({ page }))
+  void router.push(readerLink({ page, scheme: 'qpc' }))
 }
 
 /**
@@ -163,7 +176,7 @@ function startQuickTest() {
   }
   const page = pages[Math.floor(Math.random() * pages.length)]!
   recorder.pendingPage = page
-  void router.push(readerLink({ page }))
+  void router.push(readerLink({ page, scheme: 'qpc' }))
 }
 
 const showVersesOfDay = computed(() => plan.config?.habits.includes('recite-ayahs') ?? false)
@@ -317,138 +330,142 @@ function openJournal(): void {
         <Icon :icon="ChevronRight" :size="16" class="progress-link-chevron" />
       </RouterLink>
 
-      <p v-if="today.isOffDay.value" class="notice">{{ t('today.offDay') }}</p>
+      <p v-if="!showTasks" class="notice">{{ t('common.loading') }}</p>
 
-      <p v-else-if="today.tasks.value?.metadata.pausedNewMemorization" class="notice">
-        {{ t('today.paused') }}
-      </p>
+      <template v-else>
+        <p v-if="today.isOffDay.value" class="notice">{{ t('today.offDay') }}</p>
 
-      <section
-        v-if="
-          today.newMemorization.value.length ||
-          today.revision.value.length ||
-          today.weakReinforcement.value.length ||
-          showVersesOfDay
-        "
-        class="section"
-      >
-        <TodayAudioPlayer
-          ref="audioPlayerRef"
-          :new-pages="today.newMemorization.value"
-          :revision-pages="today.revision.value"
-          :weak-pages="today.weakReinforcement.value"
-          :show-verses-of-day="showVersesOfDay"
-          :verses-of-day="today.versesOfDay.value"
-        />
-      </section>
+        <p v-else-if="today.tasks.value?.metadata.pausedNewMemorization" class="notice">
+          {{ t('today.paused') }}
+        </p>
 
-      <section v-if="today.newMemorization.value.length" class="section" aria-labelledby="s-new">
-        <h2 id="s-new" class="section-title">{{ t('today.sections.new') }}</h2>
-        <ul class="rows">
-          <template v-for="p in today.newMemorization.value" :key="p">
-            <li v-if="isFrontPage(p) && frontLineCoverage" class="line-fill-row">
-              <span :id="`line-fill-label-${p}`" class="line-fill-label">
-                {{ t('markPage.linesProgress', { covered: frontLineCoverage.covered, total: frontLineCoverage.total }) }}
-              </span>
-              <span
-                class="line-fill-bar"
-                role="progressbar"
-                :aria-labelledby="`line-fill-label-${p}`"
-                :aria-valuenow="frontLineCoverage.covered"
-                :aria-valuemin="0"
-                :aria-valuemax="frontLineCoverage.total"
-              >
+        <section
+          v-if="
+            today.newMemorization.value.length ||
+            today.revision.value.length ||
+            today.weakReinforcement.value.length ||
+            showVersesOfDay
+          "
+          class="section"
+        >
+          <TodayAudioPlayer
+            ref="audioPlayerRef"
+            :new-pages="today.newMemorization.value"
+            :revision-pages="today.revision.value"
+            :weak-pages="today.weakReinforcement.value"
+            :show-verses-of-day="showVersesOfDay"
+            :verses-of-day="today.versesOfDay.value"
+          />
+        </section>
+
+        <section v-if="today.newMemorization.value.length" class="section" aria-labelledby="s-new">
+          <h2 id="s-new" class="section-title">{{ t('today.sections.new') }}</h2>
+          <ul class="rows">
+            <template v-for="p in today.newMemorization.value" :key="p">
+              <li v-if="isFrontPage(p) && frontLineCoverage" class="line-fill-row">
+                <span :id="`line-fill-label-${p}`" class="line-fill-label">
+                  {{ t('markPage.linesProgress', { covered: frontLineCoverage.covered, total: frontLineCoverage.total }) }}
+                </span>
                 <span
-                  class="line-fill-bar-inner"
-                  :style="{ transform: `scaleX(${frontLineCoverage.total > 0 ? frontLineCoverage.covered / frontLineCoverage.total : 0})` }"
-                ></span>
-              </span>
-            </li>
+                  class="line-fill-bar"
+                  role="progressbar"
+                  :aria-labelledby="`line-fill-label-${p}`"
+                  :aria-valuenow="frontLineCoverage.covered"
+                  :aria-valuemin="0"
+                  :aria-valuemax="frontLineCoverage.total"
+                >
+                  <span
+                    class="line-fill-bar-inner"
+                    :style="{ transform: `scaleX(${frontLineCoverage.total > 0 ? frontLineCoverage.covered / frontLineCoverage.total : 0})` }"
+                  ></span>
+                </span>
+              </li>
+              <TaskRow
+                :page="p"
+                :meta="metaFor(p)"
+                :done="today.isDone('newMemorization', p)"
+                :done-label="t('task.memorized')"
+                :open-label="isFrontPage(p) ? t('task.openMemorize', { page: p }) : undefined"
+                @open="openNewMemorization(p)"
+                @clean="today.complete('newMemorization', p)"
+              />
+            </template>
+          </ul>
+        </section>
+
+        <section v-if="today.revision.value.length" class="section" aria-labelledby="s-rev">
+          <h2 id="s-rev" class="section-title">{{ t('today.sections.revision') }}</h2>
+          <ul class="rows">
             <TaskRow
+              v-for="p in today.revision.value"
+              :key="p"
               :page="p"
               :meta="metaFor(p)"
-              :done="today.isDone('newMemorization', p)"
-              :done-label="t('task.memorized')"
-              :open-label="isFrontPage(p) ? t('task.openMemorize', { page: p }) : undefined"
-              @open="openNewMemorization(p)"
-              @clean="today.complete('newMemorization', p)"
+              :done="today.isDone('revision', p)"
+              gradable
+              @open="openInReader(p)"
+              @clean="today.complete('revision', p)"
+              @mistake="today.markMistake('revision', p)"
             />
-          </template>
-        </ul>
-      </section>
+          </ul>
+        </section>
 
-      <section v-if="today.revision.value.length" class="section" aria-labelledby="s-rev">
-        <h2 id="s-rev" class="section-title">{{ t('today.sections.revision') }}</h2>
-        <ul class="rows">
-          <TaskRow
-            v-for="p in today.revision.value"
-            :key="p"
-            :page="p"
-            :meta="metaFor(p)"
-            :done="today.isDone('revision', p)"
-            gradable
-            @open="openInReader(p)"
-            @clean="today.complete('revision', p)"
-            @mistake="today.markMistake('revision', p)"
-          />
-        </ul>
-      </section>
-
-      <section v-if="today.weakReinforcement.value.length" class="section" aria-labelledby="s-weak">
-        <h2 id="s-weak" class="section-title">{{ t('today.sections.weak') }}</h2>
-        <ul class="rows">
-          <TaskRow
-            v-for="p in today.weakReinforcement.value"
-            :key="p"
-            :page="p"
-            :meta="metaFor(p)"
-            :done="today.isDone('weak', p)"
-            gradable
-            @open="openInReader(p)"
-            @clean="today.complete('weak', p)"
-            @mistake="today.markMistake('weak', p)"
-          />
-        </ul>
-      </section>
-
-      <section v-if="today.habits.value.length" class="section" aria-labelledby="s-habits">
-        <h2 id="s-habits" class="section-title">{{ t('today.sections.habits') }}</h2>
-        <ul class="rows">
-          <li v-for="h in today.habits.value" :key="h.id" class="habit">
-            <span class="habit-text">
-              <span class="habit-name">{{ t(h.nameKey) }}</span>
-              <span class="habit-desc">{{ t(h.descriptionKey) }}</span>
-            </span>
-            <button
-              v-if="h.wiresTo === 'record'"
-              class="habit-link"
-              type="button"
-              :aria-label="t('today.quickTest.openAria')"
-              @click="startQuickTest"
-            >
-              <Icon :icon="Shuffle" :size="16" />
-            </button>
-            <button
-              v-else-if="h.wiresTo === 'audio'"
-              class="habit-link"
-              type="button"
-              :aria-label="t('today.listen.openAria')"
-              @click="openAudioVerses"
-            >
-              <Icon :icon="Headphones" :size="16" />
-            </button>
-            <Toggle
-              :model-value="today.isHabitDone(h.id)"
-              :label="t(h.nameKey)"
-              @update:model-value="onHabit(h.id, $event)"
+        <section v-if="today.weakReinforcement.value.length" class="section" aria-labelledby="s-weak">
+          <h2 id="s-weak" class="section-title">{{ t('today.sections.weak') }}</h2>
+          <ul class="rows">
+            <TaskRow
+              v-for="p in today.weakReinforcement.value"
+              :key="p"
+              :page="p"
+              :meta="metaFor(p)"
+              :done="today.isDone('weak', p)"
+              gradable
+              @open="openInReader(p)"
+              @clean="today.complete('weak', p)"
+              @mistake="today.markMistake('weak', p)"
             />
-          </li>
-        </ul>
-      </section>
+          </ul>
+        </section>
 
-      <p v-if="today.totalTasks.value === 0" class="notice">{{ t('today.nothing') }}</p>
+        <section v-if="today.habits.value.length" class="section" aria-labelledby="s-habits">
+          <h2 id="s-habits" class="section-title">{{ t('today.sections.habits') }}</h2>
+          <ul class="rows">
+            <li v-for="h in today.habits.value" :key="h.id" class="habit">
+              <span class="habit-text">
+                <span class="habit-name">{{ t(h.nameKey) }}</span>
+                <span class="habit-desc">{{ t(h.descriptionKey) }}</span>
+              </span>
+              <button
+                v-if="h.wiresTo === 'record'"
+                class="habit-link"
+                type="button"
+                :aria-label="t('today.quickTest.openAria')"
+                @click="startQuickTest"
+              >
+                <Icon :icon="Shuffle" :size="16" />
+              </button>
+              <button
+                v-else-if="h.wiresTo === 'audio'"
+                class="habit-link"
+                type="button"
+                :aria-label="t('today.listen.openAria')"
+                @click="openAudioVerses"
+              >
+                <Icon :icon="Headphones" :size="16" />
+              </button>
+              <Toggle
+                :model-value="today.isHabitDone(h.id)"
+                :label="t(h.nameKey)"
+                @update:model-value="onHabit(h.id, $event)"
+              />
+            </li>
+          </ul>
+        </section>
 
-      <p v-else-if="today.allDone.value" class="done-note">{{ t('today.allDone') }}</p>
+        <p v-if="today.totalTasks.value === 0" class="notice">{{ t('today.nothing') }}</p>
+
+        <p v-else-if="today.allDone.value" class="done-note">{{ t('today.allDone') }}</p>
+      </template>
     </template>
 
     <PlanSetup v-model:open="setupOpen" />

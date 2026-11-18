@@ -82,3 +82,27 @@ test('Indopak shows exactly 15 mushaf lines, each justified to fill the width', 
     .evaluate((el) => getComputedStyle(el).whiteSpace)
   expect(noWrap).toBe('nowrap')
 })
+
+test('a canonical page link (Today, Progress) opens the same verses in Indopak', async ({ page }) => {
+  /** Distinct surah:ayah keys on the visible page. */
+  const ayahsOnPage = async () => {
+    await expect(page.locator('.surface .word').first()).not.toBeEmpty({ timeout: 10_000 })
+    const locs = await page.locator('.surface .word').evaluateAll((els) => els.map((e) => e.getAttribute('data-loc')))
+    return new Set(locs.map((l) => l!.split(':').slice(0, 2).join(':')))
+  }
+
+  await page.goto('/read/qpc/590')
+  const canonical = await ayahsOnPage()
+
+  // Indopak page 590 is other verses entirely, which is what a bare /page/590 would show.
+  await page.goto('/read/indopak/590')
+  const indopakSamePage = await ayahsOnPage()
+  expect([...indopakSamePage].some((a) => canonical.has(a))).toBe(false)
+  await page.waitForTimeout(600) // let the reader prefs (now Indopak) save
+
+  await page.goto('/page/590?scheme=qpc')
+  await expect
+    .poll(async () => [...(await ayahsOnPage())].filter((a) => canonical.has(a)).length, { timeout: 10_000 })
+    .toBeGreaterThan(0)
+  await expect(page).toHaveURL(/\/page\/590\?scheme=qpc$/) // sticky friendly URL
+})

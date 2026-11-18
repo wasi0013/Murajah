@@ -9,7 +9,13 @@ import type { RouteLocationRaw } from 'vue-router'
  */
 export type ReaderTarget =
   | { surah: number; ayah?: number }
-  | { page: number }
+  /**
+   * A bare page is a page of whatever layout the reader is in. `scheme: 'qpc'`
+   * says it's a canonical 604-scheme page instead (memorization, Today, Progress,
+   * the journal all count in that scheme), so an Indopak reader is taken to the
+   * Indopak page holding the same verses rather than Indopak page N.
+   */
+  | { page: number; scheme?: 'qpc' }
   | { slug: string }
 
 export function readerLink(target: ReaderTarget): RouteLocationRaw {
@@ -21,7 +27,8 @@ export function readerLink(target: ReaderTarget): RouteLocationRaw {
   if ('slug' in target) {
     return { name: 'read-slug', params: { slug: target.slug } }
   }
-  return { name: 'read-page', params: { page: String(target.page) } }
+  const link = { name: 'read-page', params: { page: String(target.page) } }
+  return target.scheme ? { ...link, query: { scheme: target.scheme } } : link
 }
 
 /** The standalone mushaf (scan) surface at a given page. */

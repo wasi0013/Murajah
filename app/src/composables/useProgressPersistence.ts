@@ -1,8 +1,7 @@
 import { effectScope, watch } from 'vue'
 import { useProgressStore } from '@/stores/progress'
-import { loadProgress, saveProgress } from '@/core/storage/userData'
-
-const DEBOUNCE_MS = 300
+import { loadProgress, saveProgress, type Progress } from '@/core/storage/userData'
+import { debouncedSave, type DebouncedSave } from '@/core/storage/pendingSaves'
 
 /**
  * Binds the progress store to IndexedDB. `progress` isn't only mutated by the
@@ -32,34 +31,49 @@ const DEBOUNCE_MS = 300
  * sequence (`tests/e2e/mark-page.spec.ts`) caught exactly this for that
  * sibling composable.
  *
+ * Saves stay closed until a load succeeds (see `pendingSaves.ts`). A failed
+ * read leaves the store empty, and the listening-time tick alone would then
+ * write that empty state over the user's whole memorization record within a
+ * second. The failed load is forgotten, so the next `hydrate()` tries again.
+ *
  * `dispose()` is kept only so existing call sites don't need to change — there
  * is nothing left to tear down per view.
  */
-let hydrated: Promise<void> | null = null
+let hydrated: Promise<boolean> | null = null
 let stopWatcher: (() => void) | null = null
-let saveTimer: ReturnType<typeof setTimeout> | undefined
+let saver: DebouncedSave<Progress> | null = null
 
 export function useProgressPersistence(progress = useProgressStore()) {
-  function hydrate(): Promise<void> {
+  /** Resolves whether the stored state was loaded (and saving is on). */
+  function hydrate(): Promise<boolean> {
     // Start the debounced watcher before the load resolves, not after: a
     // change landing while `loadProgress()` is still in flight must still be
     // captured, and starting first only ever means it schedules a save of
     // whatever `setAll` is about to overwrite anyway — never a lost write.
     if (!stopWatcher) {
       const scope = effectScope(true)
+      const save = (saver = debouncedSave(saveProgress, { open: false }))
       stopWatcher = () => scope.stop()
       scope.run(() => {
         watch(
           () => progress.snapshot(),
-          (snap) => {
-            clearTimeout(saveTimer)
-            saveTimer = setTimeout(() => void saveProgress(snap), DEBOUNCE_MS)
-          },
+          (snap) => save.schedule(snap),
           { deep: true },
         )
       })
     }
-    return (hydrated ??= loadProgress().then((p) => progress.setAll(p)))
+    return (hydrated ??= loadProgress({ strict: true }).then(
+      (p) => {
+        progress.setAll(p)
+        saver?.open()
+        return true
+      },
+      (err) => {
+        hydrated = null
+        console.error('Progress could not be loaded; saving is paused', err)
+        return false
+      },
+    ))
   }
 
   function dispose(): void {
@@ -74,5 +88,6 @@ export function __resetProgressPersistence(): void {
   stopWatcher?.()
   stopWatcher = null
   hydrated = null
-  clearTimeout(saveTimer)
+  saver?.cancel()
+  saver = null
 }

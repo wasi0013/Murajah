@@ -44,10 +44,15 @@ const FLUSH_INTERVAL_S = 15
  * still drop that small remainder — accepted, bounded to at most one flush
  * window, on a best-effort cumulative stat (see `useListeningTime.ts`'s
  * matching doc comment).
+ *
+ * The review a session counts goes through `credit` when given (see
+ * `useOutsideRevisionCredit`), so reading a page on Today's list ticks off its
+ * revision task.
  */
 export function useReadingReward(
   currentPage: Ref<number | undefined> | (() => number | undefined),
   pageWeight: (page: number) => number,
+  credit: (page: number, record: () => void) => void = (_page, record) => record(),
 ) {
   const progress = useProgressStore()
   const settings = useSettingsStore()
@@ -91,7 +96,7 @@ export function useReadingReward(
       // Count one review the first time this session earns a reward (recency +
       // review-count feed weakness scoring; not once per threshold).
       if (!reviewedThisSession) {
-        progress.markReviewed(page)
+        credit(page, () => progress.markReviewed(page))
         reviewedThisSession = true
       }
     }

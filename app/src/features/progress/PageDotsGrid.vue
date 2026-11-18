@@ -21,6 +21,8 @@ const props = defineProps<{
 const emit = defineEmits<{ select: [page: number] }>()
 
 function level(page: number): StrengthRank {
+  // A cleared page keeps its strength for a later re-mark, but reads as not started.
+  if (!props.memorized.has(page)) return 0
   const days = daysSince(props.reviewData.get(page)?.lastReviewDate)
   return effectiveRank(props.memorized.has(page), props.strength.get(page) ?? 0, days)
 }

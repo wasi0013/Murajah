@@ -1,8 +1,7 @@
 import { watch } from 'vue'
 import { useRecordingsStore } from '@/stores/recordings'
-import { loadRecordings, saveRecordings } from '@/core/storage/userData'
-
-const DEBOUNCE_MS = 300
+import { loadRecordings, saveRecordings, type StoredRecording } from '@/core/storage/userData'
+import { debouncedSave, type DebouncedSave } from '@/core/storage/pendingSaves'
 
 /**
  * Binds the recordings store to IndexedDB (7.6.2): a debounced watch persists
@@ -15,24 +14,37 @@ const DEBOUNCE_MS = 300
  * naive second `hydrate()` calling `setAll()` from a fresh disk read could
  * overwrite a recording just added by the first view before its own debounced
  * save had flushed.
+ *
+ * Saves wait for a successful load, like `useProgressPersistence`: the list is
+ * one value on disk, so saving it after a failed read would delete every
+ * recording the user has.
  */
-let hydrated: Promise<void> | null = null
+let hydrated: Promise<boolean> | null = null
 let stopWatcher: (() => void) | null = null
-let saveTimer: ReturnType<typeof setTimeout> | undefined
+let saver: DebouncedSave<readonly StoredRecording[]> | null = null
 
 export function useRecordingsPersistence(store = useRecordingsStore()) {
-  function hydrate(): Promise<void> {
-    stopWatcher ??= watch(
-      () => store.items,
-      (items) => {
-        clearTimeout(saveTimer)
-        saveTimer = setTimeout(() => void saveRecordings(items), DEBOUNCE_MS)
+  /** Resolves whether the stored state was loaded (and saving is on). */
+  function hydrate(): Promise<boolean> {
+    if (!stopWatcher) {
+      const save = (saver = debouncedSave(saveRecordings, { open: false }))
+      stopWatcher = watch(
+        () => store.items,
+        (items) => save.schedule(items),
+        { deep: false },
+      )
+    }
+    return (hydrated ??= loadRecordings({ strict: true }).then(
+      (list) => {
+        if (list.length) store.setAll(list)
+        saver?.open()
+        return true
       },
-      { deep: false },
-    )
-    return (hydrated ??= loadRecordings().then((list) => {
-      if (list.length) store.setAll(list)
-    }))
+      () => {
+        hydrated = null
+        return false
+      },
+    ))
   }
 
   function dispose(): void {
@@ -47,5 +59,6 @@ export function __resetRecordingsPersistence(): void {
   stopWatcher?.()
   stopWatcher = null
   hydrated = null
-  clearTimeout(saveTimer)
+  saver?.cancel()
+  saver = null
 }

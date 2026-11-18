@@ -1,10 +1,10 @@
 import { effectScope, watch } from 'vue'
 import { usePlanStore } from '@/stores/plan'
-import { loadPlan, savePlan } from '@/core/storage/userData'
+import { loadPlan, savePlan, type PlanConfig } from '@/core/storage/userData'
+import { debouncedSave, type DebouncedSave } from '@/core/storage/pendingSaves'
 import { getDataClient } from '@/core/data'
 import type { DataClient } from '@/core/data/dataClient'
 
-const DEBOUNCE_MS = 300
 
 /**
  * Binds the plan store to IndexedDB (the `plan` key): `hydrate()` loads the stored
@@ -34,12 +34,12 @@ const DEBOUNCE_MS = 300
  *
  * `hydrate()` also injects the QPC nav index's `juzToPage`, which the store needs to
  * expand a juz scope into pages. It's fetched here rather than in the store so the
- * store stays free of async data loads, and here rather than in each view so no
- * surface can render a juz plan with an empty scope.
+ * store stays free of async data loads, and here rather than in each view. Until it
+ * lands, `plan.scopeReady` is false for a juz scope and Today holds off on tasks.
  */
-let hydrated: Promise<void> | null = null
+let hydrated: Promise<boolean> | null = null
 let stopWatcher: (() => void) | null = null
-let saveTimer: ReturnType<typeof setTimeout> | undefined
+let saver: DebouncedSave<PlanConfig | null> | null = null
 
 export function usePlanPersistence(plan = usePlanStore(), data: DataClient = getDataClient()) {
   /** Nav is best-effort and independent: a failed fetch must not lose the plan. */
@@ -52,25 +52,45 @@ export function usePlanPersistence(plan = usePlanStore(), data: DataClient = get
     }
   }
 
-  function hydrate(): Promise<void> {
+  /**
+   * Saves open only once the stored plan has been read. A failed read leaves the
+   * store planless, and saving that would delete the real plan; instead the load
+   * is forgotten so the next view's `hydrate()` retries it.
+   */
+  async function loadStoredPlan(): Promise<boolean> {
+    try {
+      plan.setAll(await loadPlan({ strict: true }))
+      saver?.open()
+      return true
+    } catch (err) {
+      hydrated = null
+      console.error('The plan could not be loaded; saving is paused', err)
+      return false
+    }
+  }
+
+  /** Resolves whether the stored plan was loaded (and saving is on). The nav index doesn't count. */
+  function hydrate(): Promise<boolean> {
     // Start the watcher before the load resolves — a change landing mid-flight
     // still gets captured (worst case it schedules a save of what `setAll` is
     // about to overwrite anyway), never lost.
     if (!stopWatcher) {
       const scope = effectScope(true)
+      const save = (saver = debouncedSave(savePlan, { open: false }))
       stopWatcher = () => scope.stop()
       scope.run(() => {
         watch(
           () => plan.snapshot(),
-          (snap) => {
-            clearTimeout(saveTimer)
-            saveTimer = setTimeout(() => void savePlan(snap), DEBOUNCE_MS)
-          },
+          (snap) => save.schedule(snap),
           { deep: true },
         )
       })
     }
-    return (hydrated ??= Promise.all([loadPlan(), loadJuzIndex()]).then(([stored]) => plan.setAll(stored)))
+    // The stored plan goes in the moment it's read, not once the nav index lands:
+    // waiting on a network fetch here left a user with a saved plan looking at the
+    // "create a plan" screen for as long as that fetch took. A juz scope waits for
+    // the index on its own (`plan.scopeReady`).
+    return (hydrated ??= Promise.all([loadStoredPlan(), loadJuzIndex()]).then(([loaded]) => loaded))
   }
 
   function dispose(): void {
@@ -85,5 +105,6 @@ export function __resetPlanPersistence(): void {
   stopWatcher?.()
   stopWatcher = null
   hydrated = null
-  clearTimeout(saveTimer)
+  saver?.cancel()
+  saver = null
 }

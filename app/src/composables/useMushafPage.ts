@@ -2,18 +2,19 @@ import { watch } from 'vue'
 import type { Router } from 'vue-router'
 import type { useMushafStore } from '@/stores/mushaf'
 import { getPref, setPref } from '@/core/storage/prefs'
+import { debouncedSave } from '@/core/storage/pendingSaves'
 
 type MushafStore = ReturnType<typeof useMushafStore>
 
 const PREF_KEY = 'mushaf'
-const DEBOUNCE_MS = 300
 
 /**
  * Binds the mushaf store to persistence + the `/mushaf/:page` route, reusing the
  * reader's patterns (useReaderPersistence + useReaderRouteSync) at a smaller
  * scale — the only persisted/synced field is the page:
  *  - `hydrate()` applies the saved last page (call before mount);
- *  - a debounced watch persists page changes off the render path;
+ *  - a debounced watch persists page changes off the render path, and
+ *    `dispose()` writes one still waiting rather than dropping it;
  *  - store→URL pushes on page change (so browser back/forward pages); URL→store
  *    applies deep-links + back/forward. The loop is broken structurally (each
  *    side skips when the target already equals the current page).
@@ -51,13 +52,12 @@ export function useMushafPage(store: MushafStore, router: Router) {
     if (p !== undefined) store.goToPage(p)
   }
 
-  let timer: ReturnType<typeof setTimeout> | undefined
+  // Open from the start: the pref is only ever `{ page }`, so writing the
+  // current page is right whether or not the stored one was read.
+  const saver = debouncedSave((page: number) => setPref(PREF_KEY, { page }))
   const stopPersist = watch(
     () => store.page,
-    (page) => {
-      clearTimeout(timer)
-      timer = setTimeout(() => void setPref(PREF_KEY, { page }), DEBOUNCE_MS)
-    },
+    (page) => saver.schedule(page),
   )
 
   const stopToUrl = watch(
@@ -78,7 +78,7 @@ export function useMushafPage(store: MushafStore, router: Router) {
     hydrate,
     applyRoute,
     dispose() {
-      clearTimeout(timer)
+      saver.dispose()
       stopPersist()
       stopToUrl()
       stopFromUrl()

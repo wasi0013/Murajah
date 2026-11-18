@@ -102,7 +102,7 @@ function openPage(page: number) {
   selectedPage.value = page
 }
 function openInReader(page: number) {
-  void router.push(readerLink({ page }))
+  void router.push(readerLink({ page, scheme: 'qpc' }))
 }
 
 // —— Bulk range mark ————————————————————————————————

@@ -38,6 +38,7 @@ import {
   type StoredPlan,
   type StoredProgress,
   type StoredQuizAccuracy,
+  type SaveOptions,
 } from './userData'
 import {
   deserializeJournal,
@@ -48,6 +49,7 @@ import {
   type StoredJournal,
 } from './journalStorage'
 import { getPref, setPref } from './prefs'
+import { claimWrites, releaseWrites } from './idb'
 import { parseLegacyExport, LEGACY_EXPORT_VERSION, type LegacyExport } from './legacyExport'
 import type { ReaderPrefs } from '@/stores/reader'
 import type { ThemeName } from '@/stores/settings'
@@ -214,8 +216,13 @@ function sanitizeSnapshot(data: Record<string, unknown>): ExportSnapshot {
 // Read the live stores into a snapshot / write a snapshot into the live stores,
 // reusing the same (de)serializers the app uses so nothing can drift.
 
-/** Gather the whole local profile into a versioned export envelope. */
+/**
+ * Gather the whole local profile into a versioned export envelope. Every read is
+ * strict: a key that couldn't be read rejects the export rather than shipping a
+ * backup that looks complete but carries an empty progress or plan.
+ */
 export async function exportUserData(): Promise<MurajahExport> {
+  const strict = { strict: true }
   const [
     progress,
     mistakes,
@@ -230,18 +237,18 @@ export async function exportUserData(): Promise<MurajahExport> {
     trackReadingTime,
     trackListeningTime,
   ] = await Promise.all([
-    loadProgress(),
-    loadMistakes(),
-    loadPlan(),
-    loadDayLog(),
-    loadFullJournal(),
-    loadQuizAccuracy(),
-    loadAudioPrefs(),
-    getPref<ReaderPrefs>(READER_PREF_KEY),
-    getPref<ThemeName>(THEME_PREF_KEY),
-    getPref<boolean>(TRACK_HASANAH_KEY),
-    getPref<boolean>(TRACK_READING_TIME_KEY),
-    getPref<boolean>(TRACK_LISTENING_TIME_KEY),
+    loadProgress(strict),
+    loadMistakes(strict),
+    loadPlan(strict),
+    loadDayLog(strict),
+    loadFullJournal(strict),
+    loadQuizAccuracy(strict),
+    loadAudioPrefs(strict),
+    getPref<ReaderPrefs>(READER_PREF_KEY, strict),
+    getPref<ThemeName>(THEME_PREF_KEY, strict),
+    getPref<boolean>(TRACK_HASANAH_KEY, strict),
+    getPref<boolean>(TRACK_READING_TIME_KEY, strict),
+    getPref<boolean>(TRACK_LISTENING_TIME_KEY, strict),
   ])
   return buildExport({
     progress: serializeProgress(progress),
@@ -264,54 +271,74 @@ export async function exportUserData(): Promise<MurajahExport> {
  * touched — an absent key leaves that store as-is (so a legacy import can't wipe
  * a plan it never had). Each key routes through its deserializer, so a hand-edited
  * or partial value is normalized rather than trusted verbatim.
+ *
+ * The import claims the write gate (`claimWrites`) before its first write and
+ * keeps it on success: every view still holds the pre-import state in memory, and
+ * any of their debounced saves landing before the caller's reload would write it
+ * straight back over the import. On failure the gate is released and the error
+ * rethrown, so the caller can report it and the app keeps saving normally.
  */
 export async function importUserData(snap: ExportSnapshot): Promise<void> {
+  const claim = claimWrites()
+  const opts: SaveOptions = { claim, strict: true }
+  try {
+    await writeSnapshot(snap, opts)
+  } catch (err) {
+    releaseWrites(claim)
+    throw err
+  }
+}
+
+async function writeSnapshot(snap: ExportSnapshot, opts: SaveOptions): Promise<void> {
   const jobs: Promise<void>[] = []
   // Backfill missing review dates on import too, not just on app-boot load —
   // a legacy v2.0.0 backup (no `reviewData` field at all) or an old native
   // export can be imported long after this feature shipped, so the stamp
   // must use *today* (import time), not some earlier migration date.
-  if (snap.progress) jobs.push(saveProgress(backfillReviewDates(deserializeProgress(snap.progress)).progress))
-  if (snap.mistakes) jobs.push(saveMistakes(deserializeMistakes(snap.mistakes)))
-  if (snap.plan !== undefined) jobs.push(savePlan(deserializePlan(snap.plan)))
-  if (snap.dayLog) jobs.push(saveDayLog(deserializeDayLog(snap.dayLog)))
+  if (snap.progress) {
+    jobs.push(saveProgress(backfillReviewDates(deserializeProgress(snap.progress)).progress, opts))
+  }
+  if (snap.mistakes) jobs.push(saveMistakes(deserializeMistakes(snap.mistakes), opts))
+  if (snap.plan !== undefined) jobs.push(savePlan(deserializePlan(snap.plan), opts))
+  if (snap.dayLog) jobs.push(saveDayLog(deserializeDayLog(snap.dayLog), opts))
   // Deliberately NOT a replace like every key above/below (dayLog included) —
   // a reflection note is editable on any past day, indefinitely, so a plausible
   // sequence is "edit today's note on this device, then import an older backup
   // taken on another device"; a straight replace would silently discard the
   // newer edit. mergeJournal (Phase 12.6.2) unions by date, keeps the note with
   // the later `noteUpdatedAt`, and unions events by id. See
-  // plans/phase-12-journal.md §12.6 for the full rationale.
+  // plans/phase-12-journal.md §12.6 for the full rationale. The read is strict:
+  // merging onto a failed read would overwrite every date the backup shares.
   if (snap.journal) {
     jobs.push(
       (async () => {
-        const merged = mergeJournal(await loadFullJournal(), deserializeJournal(snap.journal))
-        await saveFullJournal(merged)
+        const merged = mergeJournal(await loadFullJournal({ strict: true }), deserializeJournal(snap.journal))
+        await saveFullJournal(merged, opts)
       })(),
     )
   }
-  if (snap.quiz) jobs.push(saveQuizAccuracy(deserializeQuizAccuracy(snap.quiz)))
-  if (snap.audio) jobs.push(saveAudioPrefs(snap.audio))
+  if (snap.quiz) jobs.push(saveQuizAccuracy(deserializeQuizAccuracy(snap.quiz), opts))
+  if (snap.audio) jobs.push(saveAudioPrefs(snap.audio, opts))
   // reader can arrive partial (a legacy backup carries only layout/tajweed), so
   // merge onto the existing prefs rather than dropping the untouched fields.
   if (snap.reader) {
     const reader = snap.reader
     jobs.push(
       (async () => {
-        const existing = (await getPref<ReaderPrefs>(READER_PREF_KEY)) ?? {}
-        await setPref(READER_PREF_KEY, { ...existing, ...reader })
+        const existing = (await getPref<ReaderPrefs>(READER_PREF_KEY, { strict: true })) ?? {}
+        await setPref(READER_PREF_KEY, { ...existing, ...reader }, opts)
       })(),
     )
   }
-  if (snap.theme) jobs.push(setPref(THEME_PREF_KEY, snap.theme))
+  if (snap.theme) jobs.push(setPref(THEME_PREF_KEY, snap.theme, opts))
   // `!== undefined`, not truthiness — an imported `false` must actually take
   // effect, not be silently skipped in favour of whatever is already saved.
-  if (snap.trackHasanah !== undefined) jobs.push(setPref(TRACK_HASANAH_KEY, snap.trackHasanah))
+  if (snap.trackHasanah !== undefined) jobs.push(setPref(TRACK_HASANAH_KEY, snap.trackHasanah, opts))
   if (snap.trackReadingTime !== undefined) {
-    jobs.push(setPref(TRACK_READING_TIME_KEY, snap.trackReadingTime))
+    jobs.push(setPref(TRACK_READING_TIME_KEY, snap.trackReadingTime, opts))
   }
   if (snap.trackListeningTime !== undefined) {
-    jobs.push(setPref(TRACK_LISTENING_TIME_KEY, snap.trackListeningTime))
+    jobs.push(setPref(TRACK_LISTENING_TIME_KEY, snap.trackListeningTime, opts))
   }
   await Promise.all(jobs)
 }

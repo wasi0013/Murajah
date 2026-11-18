@@ -14,20 +14,19 @@
 // deep-clone and rewrite every day the user has ever journaled. Instead each
 // day is its own key, `journal:<date>`, inside the *same* `data` object store
 // `userData.ts` already opens — no new object store, no `DB_VERSION` bump, no
-// `upgradeneeded` migration, and (since `idb.ts`'s `openDb` has no
-// `onblocked`/`onversionchange` handling and that file shares one `dbPromise`
-// across every key) no multi-tab blocked-connection hazard either. A write
+// `upgradeneeded` migration, and (since every key shares the one
+// `userDataStore` connection) no multi-tab blocked-connection hazard either. A write
 // touches exactly the one date it changed — O(1), not O(history length).
 //
 // Split out of `userData.ts` (which had crossed ~1000 lines) as its own
 // self-contained module — types, (de)serialize, load/save, the cap/dedup
 // decision, and the backup-merge function, none of which touch any other
-// key's logic. Shares `userData.ts`'s `db()`/`STORE` (exported from there for
-// exactly this) rather than opening a second connection or object store.
+// key's logic. Shares `userData.ts`'s `userDataStore` connection (exported from
+// there for exactly this) rather than opening a second connection or object store.
 
 import type { StrengthRank } from '@/core/memorization/strengthBands'
-import { idbGet, idbGetAll, txDone } from './idb'
-import { db, STORE } from './userData'
+import { idbGet, idbGetAll } from './idb'
+import { StorageReadError, userDataStore, type LoadOptions, type SaveOptions } from './userData'
 
 const JOURNAL_KEY_PREFIX = 'journal:'
 const journalKey = (date: string): string => `${JOURNAL_KEY_PREFIX}${date}`
@@ -146,9 +145,7 @@ export function deserializeJournal(stored: StoredJournal | undefined): JournalLo
 /** Load one day's entry (an empty, unsaved-shaped entry if none / on error). */
 export async function loadJournalEntry(date: string): Promise<JournalEntry> {
   try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const stored = await idbGet<StoredJournalEntry>(tx.objectStore(STORE), journalKey(date))
-    await txDone(tx)
+    const stored = await userDataStore.read((s) => idbGet<StoredJournalEntry>(s, journalKey(date)))
     return stored ? deserializeJournalEntry(date, stored) : emptyJournalEntry(date)
   } catch {
     return emptyJournalEntry(date)
@@ -160,10 +157,8 @@ export async function loadJournalEntry(date: string): Promise<JournalEntry> {
 export async function loadJournalRange(startDate: string, endDate: string): Promise<JournalLog> {
   const map: JournalLog = new Map()
   try {
-    const tx = (await db()).transaction(STORE, 'readonly')
     const range = IDBKeyRange.bound(journalKey(startDate), journalKey(endDate))
-    const stored = await idbGetAll<StoredJournalEntry>(tx.objectStore(STORE), range)
-    await txDone(tx)
+    const stored = await userDataStore.read((s) => idbGetAll<StoredJournalEntry>(s, range))
     for (const entry of stored) map.set(entry.date, deserializeJournalEntry(entry.date, entry))
   } catch {
     /* best-effort — an empty range on error, matching every other loader here */
@@ -173,16 +168,16 @@ export async function loadJournalRange(startDate: string, endDate: string): Prom
 
 /** Load the whole journal (every date ever recorded) — the export/import path
  * (Phase 12.6) only; bounded by how many distinct days the user has practiced on,
- * never by the per-day event cap (that bounds one entry's size, not this count). */
-export async function loadFullJournal(): Promise<JournalLog> {
+ * never by the per-day event cap (that bounds one entry's size, not this count).
+ * Both callers pass `strict`: an export must not quietly ship an empty journal, and
+ * an import merging onto a failed read would overwrite every date it shares. */
+export async function loadFullJournal(opts: LoadOptions = {}): Promise<JournalLog> {
   const map: JournalLog = new Map()
   try {
-    const tx = (await db()).transaction(STORE, 'readonly')
-    const stored = await idbGetAll<StoredJournalEntry>(tx.objectStore(STORE), JOURNAL_RANGE_ALL)
-    await txDone(tx)
+    const stored = await userDataStore.read((s) => idbGetAll<StoredJournalEntry>(s, JOURNAL_RANGE_ALL))
     for (const entry of stored) map.set(entry.date, deserializeJournalEntry(entry.date, entry))
-  } catch {
-    /* best-effort */
+  } catch (cause) {
+    if (opts.strict) throw new StorageReadError(JOURNAL_KEY_PREFIX, cause)
   }
   return map
 }
@@ -197,11 +192,10 @@ export async function loadFullJournal(): Promise<JournalLog> {
 export async function saveJournalNote(date: string, note: string, noteUpdatedAt: string): Promise<void> {
   try {
     const trimmed = note.length > JOURNAL_NOTE_MAX_LEN ? note.slice(0, JOURNAL_NOTE_MAX_LEN) : note
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    const store = tx.objectStore(STORE)
-    const existing = deserializeJournalEntry(date, await idbGet<StoredJournalEntry>(store, journalKey(date)))
-    store.put({ ...existing, note: trimmed, noteUpdatedAt } satisfies StoredJournalEntry, journalKey(date))
-    await txDone(tx)
+    await userDataStore.write(async (store) => {
+      const existing = deserializeJournalEntry(date, await idbGet<StoredJournalEntry>(store, journalKey(date)))
+      store.put({ ...existing, note: trimmed, noteUpdatedAt } satisfies StoredJournalEntry, journalKey(date))
+    })
   } catch {
     /* best-effort */
   }
@@ -259,12 +253,16 @@ export function applyJournalEvent(entry: JournalEntry, event: JournalEvent): voi
  */
 export async function appendJournalEvent(date: string, event: JournalEvent): Promise<void> {
   try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    const store = tx.objectStore(STORE)
-    const existing = deserializeJournalEntry(date, await idbGet<StoredJournalEntry>(store, journalKey(date)))
-    applyJournalEvent(existing, event)
-    store.put(serializeJournalEntry(existing), journalKey(date))
-    await txDone(tx)
+    await userDataStore.write(
+      async (store) => {
+        const existing = deserializeJournalEntry(date, await idbGet<StoredJournalEntry>(store, journalKey(date)))
+        applyJournalEvent(existing, event)
+        store.put(serializeJournalEntry(existing), journalKey(date))
+      },
+      // A page event replaces its own earlier copy, so a second run is harmless. A
+      // bulk event has nothing to dedupe on and would show twice.
+      { retry: event.page !== undefined },
+    )
   } catch {
     /* best-effort */
   }
@@ -351,13 +349,13 @@ export function mergeJournal(current: JournalLog, incoming: JournalLog): Journal
  * transactions here would be exactly the per-key write storm the key scheme
  * exists to avoid.
  */
-export async function saveFullJournal(log: JournalLog): Promise<void> {
+export async function saveFullJournal(log: JournalLog, opts: SaveOptions = {}): Promise<void> {
   try {
-    const tx = (await db()).transaction(STORE, 'readwrite')
-    const store = tx.objectStore(STORE)
-    for (const [date, entry] of log) store.put(serializeJournalEntry(entry), journalKey(date))
-    await txDone(tx)
-  } catch {
+    await userDataStore.write((store) => {
+      for (const [date, entry] of log) store.put(serializeJournalEntry(entry), journalKey(date))
+    }, opts)
+  } catch (err) {
+    if (opts.strict) throw err
     /* best-effort */
   }
 }

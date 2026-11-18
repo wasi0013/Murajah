@@ -80,4 +80,8 @@ describe('reader link builders', () => {
     expect(path(readerLink({ slug: 'al-fatihah' }))).toBe('/al-fatihah')
     expect(path(mushafLink(50))).toBe('/mushaf/50')
   })
+
+  it('marks a canonical-scheme page link so the reader can map it into its layout', () => {
+    expect(router.resolve(readerLink({ page: 5, scheme: 'qpc' })).fullPath).toBe('/page/5?scheme=qpc')
+  })
 })

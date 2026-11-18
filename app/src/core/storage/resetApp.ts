@@ -6,6 +6,8 @@
  * install. Irreversible — callers must get explicit user confirmation first
  * (see SettingsView's "Reset app" section).
  */
+import { claimWrites, releaseWrites } from './idb'
+
 const DATABASES = [
   'murajah-userdata',
   'murajah-prefs',
@@ -42,13 +44,26 @@ async function unregisterAllServiceWorkers(): Promise<void> {
   await Promise.all(registrations.map((r) => r.unregister()))
 }
 
+/**
+ * Holds the write gate from the start and never lets go on success (the caller
+ * navigates away). Our open connections now close themselves when a delete
+ * arrives, so the delete goes through at once; without the gate, the next
+ * debounced save or listening-time tick would reopen the database and write the
+ * old state straight back before the page left.
+ */
 export async function resetApp(): Promise<void> {
-  localStorage.clear()
-  await Promise.all([
-    ...DATABASES.map(deleteDatabase),
-    deleteAllCaches(),
-    unregisterAllServiceWorkers(),
-  ])
+  const claim = claimWrites()
+  try {
+    localStorage.clear()
+    await Promise.all([
+      ...DATABASES.map(deleteDatabase),
+      deleteAllCaches(),
+      unregisterAllServiceWorkers(),
+    ])
+  } catch (err) {
+    releaseWrites(claim)
+    throw err
+  }
 }
 
 /**
