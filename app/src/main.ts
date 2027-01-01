@@ -14,9 +14,13 @@ import { afterFirstContent } from '@/core/perf/firstContent'
 // on a high-latency link each sequential hop costs a full round trip. Both
 // calls are memoized, so a view's own later `init()` just joins this one. A
 // failure is left for that view's call to retry and surface (caught here so
-// it can't reach the boot fallback's unhandledrejection listener).
-void getDataClient().init().catch(() => {})
-void getFontLoader().init().catch(() => {})
+// it can't reach the boot fallback's unhandledrejection listener). Skipped on
+// the static pages that never show Quran text (the download page is where
+// Play Store links land, often on a slow connection).
+if (!/^\/(download|tos|privacy)(\/|$)/.test(location.pathname)) {
+  void getDataClient().init().catch(() => {})
+  void getFontLoader().init().catch(() => {})
+}
 
 // The boot-fallback panel (index.html) is a dependency-free classic script so
 // it still runs when this module never executes at all (old WebView, entry

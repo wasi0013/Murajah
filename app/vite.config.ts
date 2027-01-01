@@ -95,8 +95,9 @@ export default defineConfig({
       injectManifest: {
         // Mushaf page images are cached via the app's own IndexedDB blob cache
         // (MushafClient), not Cache Storage — excluded from the precache manifest.
-        // logo-96.png: the tab bar's logo, so it still shows offline (3KB).
-        globPatterns: ['**/*.{js,css,html}', 'logo-96.png'],
+        // The logo (3KB + 10KB): the tab bar, the download page and the audio
+        // lock-screen artwork use it, so it still shows offline.
+        globPatterns: ['**/*.{js,css,html}', 'logo-96.png', 'logo-256.webp'],
       },
       // Don't precache the manifest's install icons. They carry a revision, so
       // Workbox fetched them cache-busted on every first visit: ~450KB of PNG,
