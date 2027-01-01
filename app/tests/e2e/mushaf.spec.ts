@@ -35,18 +35,18 @@ test.describe('mushaf image surface', () => {
     expect(right.x).toBeGreaterThan(left.x)
   })
 
-  test('keyboard pages RTL — one page on mobile, a whole spread on desktop', async ({ page }) => {
+  test('keyboard pages like the top-bar arrows — one page on mobile, a whole spread on desktop', async ({ page }) => {
     await page.setViewportSize(PHONE)
     await page.goto('/mushaf/50')
     await expect(page.getByText('Page 50 / 604')).toBeVisible()
-    await page.keyboard.press('ArrowLeft') // RTL → next
+    await page.keyboard.press('ArrowRight') // LTR UI → next
     await expect(page.getByText('Page 51 / 604')).toBeVisible()
     await expect(page).toHaveURL(/\/mushaf\/51/)
 
     await page.setViewportSize(DESKTOP)
     await page.goto('/mushaf/50')
     await expect(page.getByText('Pages 49–50 / 604')).toBeVisible()
-    await page.keyboard.press('ArrowLeft') // next spread, not next page
+    await page.keyboard.press('ArrowRight') // next spread, not next page
     await expect(page.getByText('Pages 51–52 / 604')).toBeVisible()
   })
 

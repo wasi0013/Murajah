@@ -100,7 +100,7 @@ watch(qpcNav, () => {
 const { switchTo } = useLayoutSwitch(reader)
 const study = useVerseStudy(reader)
 const { jumpTo } = useQuickJump(reader)
-useReaderKeyboard(reader)
+useReaderKeyboard(reader, () => dir.value === 'rtl')
 
 // Reading-time hasanah: accrue against the canonical Madani page (Indopak maps in).
 const madaniPage = useMadaniPage(reader)

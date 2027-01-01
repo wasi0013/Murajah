@@ -36,7 +36,6 @@ import { useI18n } from '@/core/i18n'
  * from the manifest so images load with no CLS.
  */
 const SPREAD_MIN_WIDTH = 820 // px — at/above this, show the 2-up spread
-const RTL = true // reading direction for keyboard paging
 
 const { t, dir } = useI18n()
 const { prevIcon, nextIcon } = usePagerIcons(dir)
@@ -227,7 +226,7 @@ function step(delta: -1 | 1) {
   else store.prev()
 }
 
-// —— Keyboard paging (RTL-aware) + Escape to unzoom ————————————
+// —— Keyboard paging (follows UI dir, like the top-bar arrows) + Escape to unzoom ————————————
 function onKeydown(e: KeyboardEvent) {
   if (e.metaKey || e.ctrlKey || e.altKey) return
   const t = e.target as HTMLElement | null
@@ -237,7 +236,7 @@ function onKeydown(e: KeyboardEvent) {
     zoom.reset()
     return
   }
-  const delta = keyToPageDelta(e.key, RTL)
+  const delta = keyToPageDelta(e.key, dir.value === 'rtl')
   if (delta === 0) return
   e.preventDefault()
   if (delta === 1 ? store.canNext : store.canPrev) step(delta)
