@@ -129,9 +129,7 @@ onMounted(() => {
   if (typeof ResizeObserver === 'undefined') return
   ro = new ResizeObserver(([entry]) => {
     const h = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect.height
-    // Rounded up: the height is fractional, and reserving it exactly could
-    // leave the content's last 1/64px under the player after layout rounding.
-    if (h && !store.minimized) docStyle().setProperty('--audio-player-h', `${Math.ceil(h)}px`)
+    if (h && !store.minimized) docStyle().setProperty('--audio-player-h', `${h}px`)
   })
   if (rootEl.value) ro.observe(rootEl.value)
 })
