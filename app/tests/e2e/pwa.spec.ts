@@ -66,6 +66,22 @@ test('offline reload: the app shell and the tab-bar logo come from the precache'
   await context.setOffline(false)
 })
 
+test('a cached manifest answers at once: a launch never waits on the network for it', async ({ page, context }) => {
+  await page.goto('/')
+  await page.evaluate(() => navigator.serviceWorker.ready)
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true)
+  await page.reload() // controlled now: the manifests go through (and into) the SW's cache
+  await expect(page.locator('.surface .word').first()).not.toBeEmpty({ timeout: 10_000 })
+
+  // The network never answers the manifests (a stalled, high-latency link).
+  // Network-first waited out its 4s timeout here on every launch.
+  await context.route(/\/(data|fonts)\/manifest\.json$/, () => {})
+  const started = Date.now()
+  await page.reload()
+  await expect(page.locator('.surface .word').first()).not.toBeEmpty({ timeout: 10_000 })
+  expect(Date.now() - started).toBeLessThan(3000)
+})
+
 test('iOS/iPadOS: registers with ?platform=ios (device gate honors platform+touch, not just UA)', async ({ page }) => {
   // Precise property overrides (not Playwright's built-in device descriptors,
   // which don't cover `navigator.platform`/`maxTouchPoints`) — reproduces the

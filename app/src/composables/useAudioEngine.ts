@@ -63,10 +63,14 @@ import { resumeIndex, type PlaylistItem } from '@/core/audio/playlist'
 import { t } from '@/core/i18n'
 import { useAudioStore } from '@/stores/audio'
 
-/** Lock-screen/notification artwork — the same icons the installed PWA itself uses. */
+/**
+ * Lock-screen/notification artwork: the app logo. Both files are precached
+ * (vite.config.ts), so it still shows when listening offline; the install icons
+ * used before aren't (~450KB), and offline the artwork went blank.
+ */
 const ARTWORK: MediaImage[] = [
-  { src: '/pwa-icon-192.png', sizes: '192x192', type: 'image/png' },
-  { src: '/pwa-icon-512.png', sizes: '512x512', type: 'image/png' },
+  { src: '/logo-256.webp', sizes: '256x256', type: 'image/webp' },
+  { src: '/logo-96.png', sizes: '96x96', type: 'image/png' },
 ]
 
 /** `MediaError.MEDIA_ERR_NETWORK` — a fetch failure after the resource was found. */

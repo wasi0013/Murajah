@@ -16,7 +16,7 @@
     "test:unit:watch": "vitest",
     "test:unit:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
-    "size": "size-limit"
+    "size": "size-limit && node scripts/check-route-size.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.2",

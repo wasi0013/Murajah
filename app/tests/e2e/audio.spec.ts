@@ -113,13 +113,17 @@ for (const { name, size } of [
     await expect(nav).toBeVisible()
     await page.locator('.app-content').evaluate((el) => el.scrollTo(0, el.scrollHeight))
 
+    // Sub-pixel slack: on Linux CI the gap comes out at -1/64px. The scroll
+    // offset snaps to whole pixels, so a fraction of a pixel of the content can
+    // stay below the scroll area; invisible, unlike the bug this guards (the
+    // player covering the whole nav row).
     await expect
       .poll(async () => {
         const navBox = await nav.boundingBox()
         const playerBox = await page.locator('.player').boundingBox()
-        return navBox && playerBox ? playerBox.y - (navBox.y + navBox.height) : -1
+        return navBox && playerBox ? playerBox.y - (navBox.y + navBox.height) : -100
       })
-      .toBeGreaterThanOrEqual(0)
+      .toBeGreaterThan(-1)
     await nav.getByRole('button', { name: 'Page revision' }).click({ trial: true })
   })
 

@@ -2,8 +2,8 @@
 /**
  * Murajah service worker (redesigned app) — see plans/archive/phase-10-pwa-migration.md.
  *
- * - Navigation (documents): Workbox NetworkFirst on Android/desktop, with the
- *   same `networkTimeoutSeconds` as the manifest route below — a NetworkFirst
+ * - Navigation (documents): Workbox NetworkFirst on Android/desktop, with a
+ *   `networkTimeoutSeconds` — a NetworkFirst
  *   with no timeout waits on the network indefinitely before ever trying the
  *   cache, so a returning user on a degraded-but-not-fully-offline connection
  *   (reported: a themed-but-empty screen, nothing rendering, no error — CSS
@@ -15,11 +15,16 @@
  *   `source/sw.js`, most recently WebKitBlobResource error 1 on Home Screen PWA
  *   relaunch; see plan §0.1). The `IS_IOS` gate mirrors that file's hotfix
  *   byte-for-byte in intent so both codebases reason about iOS the same way.
- * - `data/manifest.json` and `fonts/manifest.json`: network-first (short
- *   timeout), on every platform. These two files are the trust anchor every
- *   other `/data/*`/`/fonts/*` URL's content hash is checked against, so they
- *   must never be served stale from Cache Storage while a connection exists —
- *   see routeMatchers.ts's `isManifestRequest` docstring.
+ * - `data/manifest.json` and `fonts/manifest.json`: stale-while-revalidate,
+ *   on every platform. These two files are the trust anchor every other
+ *   `/data/*`/`/fonts/*` URL's content hash is checked against. They used to
+ *   be network-first, which made every launch wait on a round trip (up to the
+ *   4s timeout) before the first page could even be requested, however much
+ *   was cached: seconds per launch on the slow links most users are on. Now
+ *   the cached copy answers at once and the network refreshes it for the next
+ *   launch. The cache is emptied whenever a new worker activates (below), so
+ *   new app code never starts against an older manifest; a data-only deploy
+ *   shows up one launch later. See routeMatchers.ts's `isManifestRequest`.
  * - Everything else under `/data/*`: cache-first on every platform, iOS
  *   included. Every dataset/index URL now carries a `?v=<hash>` of its own
  *   content (data-pipeline/src/lib/manifest.mjs), so a cache hit is never
@@ -41,16 +46,16 @@
 import { clientsClaim } from 'workbox-core'
 import { precacheAndRoute } from 'workbox-precaching'
 import { registerRoute } from 'workbox-routing'
-import { CacheFirst, NetworkFirst } from 'workbox-strategies'
+import { CacheFirst, NetworkFirst, StaleWhileRevalidate } from 'workbox-strategies'
 import { isAppDataRequest, isAppFontsRequest, isManifestRequest } from './routeMatchers'
 
 declare let self: ServiceWorkerGlobalScope
 
 const IS_IOS = new URL(self.location.href).searchParams.get('platform') === 'ios'
 
-// Shared by the navigation route and the manifest route below — both are
-// NetworkFirst and both need the network given a fair chance before falling
-// back, but neither should ever hang past this on a degraded connection.
+// The navigation route is NetworkFirst and needs the network given a fair
+// chance before falling back, but should never hang past this on a degraded
+// connection.
 const NETWORK_TIMEOUT_SECONDS = 4
 
 clientsClaim()
@@ -108,17 +113,13 @@ const rejectHtml = {
 
 // Registered BEFORE the general /data/ and /fonts/ routes below — Workbox
 // routing is first-match-wins, so the two manifest files never fall through to
-// the generic (now cache-first) routes. Short network timeout: fast on a live
-// connection, falls back to cache only when truly offline. `rejectHtml` here
-// too: a manifest URL that falls through to the SPA shell would otherwise cache
-// that HTML and serve it as the manifest every time the device is offline.
+// the generic (cache-first) routes. Stale-while-revalidate: see the header.
+// `rejectHtml` here too: a manifest URL that falls through to the SPA shell
+// would otherwise cache that HTML and serve it as the manifest.
+const MANIFEST_CACHE = 'murajah-app-manifest'
 registerRoute(
   ({ url }) => isManifestRequest(url),
-  new NetworkFirst({
-    cacheName: 'murajah-app-manifest',
-    networkTimeoutSeconds: NETWORK_TIMEOUT_SECONDS,
-    plugins: [rejectHtml],
-  }),
+  new StaleWhileRevalidate({ cacheName: MANIFEST_CACHE, plugins: [rejectHtml] }),
 )
 
 // cacheName bumped to -v3 (was stale-while-revalidate -v2): abandons any
@@ -144,7 +145,9 @@ registerRoute(
 const RETIRED_CACHES = ['murajah-app-data', 'murajah-app-fonts', 'murajah-app-data-v2', 'murajah-app-fonts-v2']
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(Promise.all(RETIRED_CACHES.map((name) => caches.delete(name))))
+  // The manifests go too: a new worker means new app code, which must not start
+  // against a manifest cached for the previous version (see the header).
+  event.waitUntil(Promise.all([...RETIRED_CACHES, MANIFEST_CACHE].map((name) => caches.delete(name))))
 })
 
 self.addEventListener('message', (event) => {

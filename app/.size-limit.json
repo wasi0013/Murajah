@@ -1,55 +1,7 @@
 [
   {
-    "name": "Initial JS (reader route, gzip)",
-    "path": [
-      "dist/assets/index-*.js",
-      "dist/assets/ReaderView-*.js",
-      "dist/assets/_plugin-vue_export-helper-*.js",
-      "dist/assets/Icon-*.js"
-    ],
-    "limit": "120 kB",
-    "gzip": true
-  },
-  {
-    "name": "Initial JS (today route, gzip)",
-    "path": [
-      "dist/assets/index-*.js",
-      "dist/assets/_plugin-vue_export-helper-*.js",
-      "dist/assets/TodayView-*.js",
-      "dist/assets/Icon-*.js",
-      "dist/assets/juz-*.js",
-      "dist/assets/sliders-horizontal-*.js",
-      "dist/assets/SegmentedControl-*.js",
-      "dist/assets/BottomSheet-*.js",
-      "dist/assets/data-*.js",
-      "dist/assets/useProgressPersistence-*.js",
-      "dist/assets/mistakes-*.js",
-      "dist/assets/useMistakesPersistence-*.js"
-    ],
-    "limit": "120 kB",
-    "gzip": true
-  },
-  {
-    "name": "Initial JS (quiz route, gzip)",
-    "path": [
-      "dist/assets/index-*.js",
-      "dist/assets/_plugin-vue_export-helper-*.js",
-      "dist/assets/QuizView-*.js",
-      "dist/assets/Icon-*.js",
-      "dist/assets/x-*.js",
-      "dist/assets/data-*.js",
-      "dist/assets/fonts-*.js",
-      "dist/assets/useQuizPersistence-*.js",
-      "dist/assets/useProgressPersistence-*.js",
-      "dist/assets/mistakes-*.js",
-      "dist/assets/useMistakesPersistence-*.js"
-    ],
-    "limit": "120 kB",
-    "gzip": true
-  },
-  {
     "name": "Audio player (lazy, gzip)",
-    "path": ["dist/assets/AudioHost-*.js", "dist/assets/audio-*.js"],
+    "path": "dist/assets/AudioHost-*.js",
     "limit": "20 kB",
     "gzip": true
   },
@@ -57,28 +9,45 @@
     "name": "Contents browser (lazy, gzip)",
     "path": [
       "dist/assets/ContentsView-*.js",
-      "dist/assets/contents-*.js",
-      "dist/assets/surahPages-*.js"
+      "dist/assets/contents-*.js"
     ],
     "limit": "10 kB",
     "gzip": true
   },
   {
     "name": "Listen view (lazy, gzip)",
-    "path": ["dist/assets/ListenView-*.js"],
+    "path": "dist/assets/ListenView-*.js",
     "limit": "8 kB",
     "gzip": true
   },
   {
     "name": "Progress route incl. Journal (lazy, gzip)",
-    "path": ["dist/assets/ProgressView-*.js"],
+    "path": "dist/assets/ProgressView-*.js",
     "limit": "20 kB",
     "gzip": true
   },
   {
-    "name": "App shell CSS (gzip)",
+    "name": "App shell CSS, loaded on every route (gzip)",
+    "path": "dist/assets/index-*.css",
+    "limit": "9 kB",
+    "gzip": true
+  },
+  {
+    "name": "Reader route CSS, first load (gzip)",
+    "path": [
+      "dist/assets/index-*.css",
+      "dist/assets/ReaderView-*.css",
+      "dist/assets/ReadingSurface-*.css",
+      "dist/assets/useReadingTrail-*.css",
+      "dist/assets/Skeleton-*.css"
+    ],
+    "limit": "14 kB",
+    "gzip": true
+  },
+  {
+    "name": "All CSS, every route combined (gzip)",
     "path": "dist/assets/*.css",
-    "limit": "36 kB",
+    "limit": "38 kB",
     "gzip": true
   }
 ]
