@@ -24,7 +24,7 @@ test('entry chunk fails to load: the retry panel appears quickly (caught as a re
 }) => {
   // A generous fallback timeout — this test must resolve via the capturing
   // `error` listener (see index.html), not by waiting it out. Set anyway so
-  // a regression in that listener still fails fast instead of hanging 12s.
+  // a regression in that listener still fails fast instead of hanging 20s.
   await page.addInitScript(() => {
     ;(window as unknown as { __MURAJAH_BOOT_TIMEOUT_MS: number }).__MURAJAH_BOOT_TIMEOUT_MS = 2000
   })
@@ -57,6 +57,19 @@ test('entry chunk hangs (never resolves, no error fires): the timeout alone surf
   await page.goto('/', { waitUntil: 'commit' })
 
   await expect(page.locator('#murajah-boot-trouble')).toBeVisible({ timeout: 2000 })
+})
+
+test('a failed image or font before boot does not raise the panel (only scripts/styles can stop boot)', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    ;(window as unknown as { __MURAJAH_BOOT_TIMEOUT_MS: number }).__MURAJAH_BOOT_TIMEOUT_MS = 20000
+  })
+  await page.route('**/logo-96.png', (route) => route.abort())
+  await page.route('**/fonts/surah-names.woff2', (route) => route.abort())
+  await page.goto('/')
+  await expect(page.locator('#murajah-boot')).toHaveCount(0, { timeout: 10000 })
+  await expect(page.locator('#murajah-boot-trouble')).toHaveCount(0)
 })
 
 test('offline: the retry panel names it specifically', async ({ page }) => {

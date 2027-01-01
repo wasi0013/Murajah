@@ -29,7 +29,7 @@ const { t } = useI18n()
 <template>
   <nav class="tabbar" :aria-label="t('common.primaryNav')">
     <div class="brand" aria-hidden="true">
-      <img src="/pwa-icon-192.png" alt="" width="32" height="32" />
+      <img src="/logo-96.png" alt="" width="32" height="32" />
     </div>
     <div class="tabs">
       <button

@@ -104,7 +104,7 @@ function demoWordStyle(i: number): Record<string, string> | undefined {
       </RouterLink>
       <h1 class="landing-title">{{ t('preview.landing.title') }}</h1>
       <RouterLink :to="{ name: 'download' }" class="icon-btn logo-link" :aria-label="t('pwa.installTitle')">
-        <img src="/pwa-icon-192.png" alt="" width="28" height="28" class="logo-img" />
+        <img src="/logo-96.png" alt="" width="28" height="28" class="logo-img" />
       </RouterLink>
     </header>
 

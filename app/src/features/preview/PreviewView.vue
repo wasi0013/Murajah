@@ -223,7 +223,7 @@ watch(range, () => fitFactors.clear())
           <Icon :icon="Share2" :size="24" />
         </button>
         <RouterLink :to="{ name: 'download' }" class="icon-btn logo-link" :aria-label="t('pwa.installTitle')">
-          <img src="/pwa-icon-192.png" alt="" width="28" height="28" class="logo-img" />
+          <img src="/logo-96.png" alt="" width="28" height="28" class="logo-img" />
         </RouterLink>
       </div>
     </header>

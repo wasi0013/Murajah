@@ -33,8 +33,13 @@
          nothing (or, without `block`, a garbled ligature-trigger-text flash
          and a measured layout shift when the real glyph finally swaps in).
          crossorigin is required even same-origin for font preloads, or the
-         browser fetches it twice (fetched anonymous, used anonymous). -->
-    <link rel="preload" href="/fonts/surah-names.woff2" as="font" type="font/woff2" crossorigin />
+         browser fetches it twice (fetched anonymous, used anonymous).
+         fetchpriority="low": at 86KB it is bigger than the whole entry
+         bundle, and on a slow link a high-priority preload split the
+         bandwidth with the app's own scripts. Low priority still starts it
+         at parse time but lets the scripts (and then the page's data and
+         font) go first; a surah header appears a moment after the page. -->
+    <link rel="preload" href="/fonts/surah-names.woff2" as="font" type="font/woff2" crossorigin fetchpriority="low" />
     <title>Murajah — Quran Memorization</title>
     <!--
       Boot fallback (reported bug: some users see a themed-but-empty dark
@@ -170,7 +175,10 @@
       // too old to execute the module script below at all. See the comment
       // above the <style> block for the full rationale.
       (function () {
-        var TIMEOUT_MS = window.__MURAJAH_BOOT_TIMEOUT_MS || 12000
+        // 20s: many users are on slow, high-latency links where a healthy
+        // first visit can take over 10s. At 12s the panel showed while the app
+        // was still loading normally, and Retry then restarted the download.
+        var TIMEOUT_MS = window.__MURAJAH_BOOT_TIMEOUT_MS || 20000
         var ready = false
         var troubleShown = false
         var timer = setTimeout(showTrouble, TIMEOUT_MS)
@@ -197,10 +205,21 @@
         // /flaky-connection case — fires a non-bubbling `error` event at the
         // element itself. A plain bubble-phase `window.addEventListener`
         // never sees it; only a capturing listener on an ancestor does.
+        // Only a failure that can actually stop boot counts: a script, a
+        // stylesheet or a module preload. A capturing listener also sees every
+        // image and font that fails to load, and one dropped logo request on a
+        // flaky connection used to put the panel over a working app.
         window.addEventListener(
           'error',
-          function () {
-            if (!ready) showTrouble()
+          function (e) {
+            if (ready) return
+            var el = e.target
+            var fatal =
+              !el ||
+              el === window ||
+              el.tagName === 'SCRIPT' ||
+              (el.tagName === 'LINK' && /(^|\s)(stylesheet|modulepreload)(\s|$)/.test(el.rel))
+            if (fatal) showTrouble()
           },
           true,
         )

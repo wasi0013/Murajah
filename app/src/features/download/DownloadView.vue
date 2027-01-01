@@ -154,14 +154,20 @@ function scrollToIos() {
 <template>
   <main class="download">
     <section class="hero">
-      <img
-        src="/pwa-icon-512.png"
-        width="128"
-        height="128"
-        fetchpriority="high"
-        :alt="t('download.brand')"
-        class="logo"
-      />
+      <!-- 10KB WebP at 2x its display size; the 512px PNG it replaced was
+           247KB, fetched at high priority on the page people land on from a
+           link. The PNG fallback is for browsers without WebP (iOS < 14). -->
+      <picture class="logo-picture">
+        <source srcset="/logo-256.webp" type="image/webp" />
+        <img
+          src="/pwa-icon-192.png"
+          width="128"
+          height="128"
+          fetchpriority="high"
+          :alt="t('download.brand')"
+          class="logo"
+        />
+      </picture>
       <h1 class="brand">{{ t('download.brand') }}</h1>
       <p class="tagline">{{ t('download.tagline') }}</p>
 
@@ -358,6 +364,10 @@ function scrollToIos() {
     ),
     color-mix(in srgb, var(--color-accent) 6%, var(--color-bg));
   border-bottom: 1px solid var(--color-border);
+}
+/* The <img> stays the hero's flex item (no inline-baseline gap under it). */
+.logo-picture {
+  display: contents;
 }
 .logo {
   width: 6.5rem;
