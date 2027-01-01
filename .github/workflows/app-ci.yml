@@ -103,5 +103,16 @@ jobs:
       # meaningful, interpretable gates; this composite score is a coarse
       # backstop on top of them and is kept loose on purpose so it isn't
       # the thing flapping red.
+      #
+      # 2027-01-02: throttling switched from "simulate" (Lantern) to
+      # "devtools" (real request-level throttling), same profile converted
+      # with Lighthouse's own factors (RTT x3.75, throughput x0.9), budgets
+      # unchanged. Lantern models this job's HTTP/1.1 static server and
+      # splits bandwidth evenly across every early request, so it scored
+      # module preloading as a regression (simulated LCP 2253 → 3026ms) while
+      # real throttled Chrome measured the opposite (LCP 2672 → 2229ms,
+      # TTI 2656 → 2206ms), as did HTTP/2 runs at 250-2000kbps / 150-800ms
+      # (first Quran word up to ~2.8x sooner). The gate now measures what
+      # users get. See vite.config.ts's preloadReaderRoute.
       - name: Lighthouse CI gate
         run: npx --yes @lhci/cli@0.14.x autorun
