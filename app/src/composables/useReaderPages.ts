@@ -58,6 +58,8 @@ export function useReaderPages(
   const trCache = new Map<string, Record<string, string>>()
   const ready = ref(false)
   let cachedLayout = reader.layout
+  /** Whether the first page has finished loading (see refresh). */
+  let firstPageShown = false
 
   const pages: ComputedRef<number[]> = computed(() => windowPages(reader.page, reader.pageCount))
 
@@ -129,14 +131,15 @@ export function useReaderPages(
       cache.clear()
       cachedLayout = reader.layout
     }
-    // Current page first; its neighbours (all within the mounted window) only
-    // once it's ready. Started together, a neighbour's font split the link
-    // with the current page's, which on a slow connection delayed the page
-    // actually being read. Skipped if the reader has moved on meanwhile (the
-    // new page's refresh loads its own neighbours).
+    // Current page first, then its neighbours (all within the mounted window).
+    // On the very first page only, the neighbours wait until it's ready:
+    // started together, the next page's font split a slow link with the page
+    // the reader opened on. After that they start at once, so flipping quickly
+    // still finds the next page prefetched. Skipped if the reader has moved on
+    // meanwhile (the new page's refresh loads its own neighbours).
     const current = reader.page
     const layout = reader.layout
-    void load(current).then(() => {
+    const loadNeighbours = () => {
       if (reader.page !== current || reader.layout !== layout) return
       for (const p of pages.value) if (p !== current) void load(p)
       // Warm the neighbours' data + font off the main thread (idempotent).
@@ -144,7 +147,14 @@ export function useReaderPages(
       data.prefetchPage(layout, current + 1)
       fonts.prefetch(fontRequest(current - 1))
       fonts.prefetch(fontRequest(current + 1))
-    })
+    }
+    const currentLoad = load(current)
+    if (firstPageShown) loadNeighbours()
+    else
+      void currentLoad.then(() => {
+        firstPageShown = true
+        loadNeighbours()
+      })
     // Evict pages that fall outside the keep radius.
     for (const key of [...cache.keys()]) {
       if (Math.abs(key - reader.page) > keepRadius) cache.delete(key)
