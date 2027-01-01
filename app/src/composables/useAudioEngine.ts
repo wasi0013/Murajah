@@ -36,7 +36,19 @@
  *      item or giving up; recovery is re-checked whenever the page comes back
  *      (visible/focus/pageshow/online) because background timers can't be trusted.
  */
-import { AB_NONE, abOnEnded, abSeekTarget, clearAb, setA, setB, toggleLoop } from '@/core/audio/abRepeat'
+import {
+  AB_NONE,
+  abLoopBack,
+  abOnEnded,
+  abOnJump,
+  abSecondsToEnd,
+  abUpcoming,
+  clearAb,
+  setA,
+  setB,
+  toggleLoop,
+  type AbPoint,
+} from '@/core/audio/abRepeat'
 import {
   isSupported as mediaSessionSupported,
   setActionHandlers as setMediaSessionActionHandlers,
@@ -47,7 +59,7 @@ import {
 import { createAudioPrefetcher } from '@/core/audio/prefetch'
 import { pageReciter, verseReciter } from '@/core/audio/reciters'
 import { nextOnEnd, nextOnFailure, upcomingIndex, type Advance } from '@/core/audio/transport'
-import type { PlaylistItem } from '@/core/audio/playlist'
+import { resumeIndex, type PlaylistItem } from '@/core/audio/playlist'
 import { t } from '@/core/i18n'
 import { useAudioStore } from '@/stores/audio'
 
@@ -82,7 +94,12 @@ function isOffline(): boolean {
 }
 
 interface AudioEngine {
-  setPlaylistAndPlay(items: PlaylistItem[]): void
+  /**
+   * Replace the queue and play it from the top. With `keepPlace` (a rebuild after a
+   * settings change: repeat count, drill, reciter, grain), start at the ayah or
+   * page playing now instead, and only play if it was playing.
+   */
+  setPlaylistAndPlay(items: PlaylistItem[], opts?: { keepPlace?: boolean }): void
   /**
    * Extend the current queue (cursor and playing item untouched) — the reader's
    * next-page lookahead, so crossing a page is an ordinary in-list advance.
@@ -165,6 +182,8 @@ function createEngine(): AudioEngine {
   let stallTimer: ReturnType<typeof setTimeout> | undefined
   /** `current|next` URLs last handed to the prefetcher, to skip redundant syncs. */
   let prefetchKey = ''
+  /** Fires when playback reaches the AB loop's end (see `armAbTimer`). */
+  let abTimer: ReturnType<typeof setTimeout> | undefined
 
   /**
    * Call `play()` and, if the browser rejects the returned promise (an
@@ -251,6 +270,7 @@ function createEngine(): AudioEngine {
       if (!a.paused) return
       store.isPlaying = false
       clearStall()
+      clearAbTimer()
       // Skip while `stopEl` is the reason we're paused — see `stoppedForMediaSession`.
       if (stoppedForMediaSession) return
       // A pause from outside the engine (lock screen without our handler, an OS
@@ -308,10 +328,12 @@ function createEngine(): AudioEngine {
    */
   function syncPrefetch(force: boolean, fetchNow = true): void {
     const current = store.current
-    const nextIdx =
-      current && !store.ab.loop
-        ? upcomingIndex(store.index, store.playlist.length, store.autoNext, store.loopPlaylist)
-        : null
+    const inLoop = abUpcoming(store.ab, store.index)
+    const nextIdx = !current
+      ? null
+      : inLoop !== undefined
+        ? inLoop
+        : upcomingIndex(store.index, store.playlist.length, store.autoNext, store.loopPlaylist)
     const upcoming = nextIdx !== null ? store.playlist[nextIdx] : null
     const key = `${current?.urls.primary ?? ''}|${upcoming?.urls.primary ?? ''}`
     if (key !== prefetchKey || force) {
@@ -516,28 +538,22 @@ function createEngine(): AudioEngine {
       if (advance === 'exhausted') onExhausted?.()
       return
     }
-    // AB markers are scoped to the item they were set on (module doc). Clear them
-    // on every move to a (possibly different) index — covers autoplay-advance,
-    // manual next()/prev(), and the failure-skip alike — so a loop region from the
-    // outgoing item can never carry over onto whatever loads next. Safe even when
-    // `loopPlaylist` wraps a single-item list back to the same index: this branch
-    // is only ever reached while `ab.loop` is false (an active same-item AB loop is
-    // handled entirely by `onTimeUpdate`/`onEnded`'s `abOnEnded` short-circuit,
-    // which returns before `applyAdvance` is ever called), so there's no live loop
-    // here to lose — only stale markers left over from a previous item.
-    store.ab = { ...AB_NONE }
+    // AB markers name their item, so they stay valid across a move; a manual
+    // next/prev decides separately whether they survive (see `jump`).
     store.index = advance.index
     loadCurrent(autoplay)
   }
 
-  function loadCurrent(autoplay: boolean): void {
+  /** Load the current item; `startAt` seconds in (an AB loop wrapping back to A). */
+  function loadCurrent(autoplay: boolean, startAt = 0): void {
     const item = store.current
     if (!item) return
     triedFallback = false
     networkRetries = 0
-    resumeAt = null
+    resumeAt = startAt > 0 ? startAt : null
     cancelRetry()
     clearStall()
+    clearAbTimer()
     const a = ensureEl()
     // Pause + load() so switching source mid-playback reliably aborts the current
     // media. Setting `.src` alone is not enough in webviews (Android) — the element
@@ -548,9 +564,9 @@ function createEngine(): AudioEngine {
     // The in-memory copy when the previous item finished downloading it — the
     // whole point: no network needed at a silent, screen-locked boundary.
     setSource(a, item.urls.primary)
-    store.currentTime = 0
+    store.currentTime = startAt
     store.duration = 0
-    store.loading = true
+    store.loading = autoplay
     setMediaSessionMetadata({
       title: mediaSessionTitle(item),
       artist: mediaSessionArtist(item),
@@ -584,8 +600,9 @@ function createEngine(): AudioEngine {
     // A reload for an in-place retry starts at 0 until `onMeta` seeks it back —
     // don't let that transient 0 overwrite the position we're resuming to.
     if (resumeAt === null) store.currentTime = a.currentTime
-    const target = abSeekTarget(store.ab, a.currentTime)
-    if (target !== null && Math.abs(a.currentTime - target) > 0.05) a.currentTime = target
+    const target = resumeAt === null ? abLoopBack(store.ab, store.index, a.currentTime) : null
+    if (target) jumpTo(target)
+    else armAbTimer(a)
     syncMediaSessionPosition()
     syncPrefetch(false)
   }
@@ -613,17 +630,70 @@ function createEngine(): AudioEngine {
     resumeAt = null
   }
 
-  function onEnded(): void {
-    clearStall()
-    const { state, seekTo } = abOnEnded(store.ab)
-    store.ab = state
-    if (seekTo !== null) {
-      const a = ensureEl()
-      a.currentTime = seekTo
-      attemptPlay(a)
+  /**
+   * Go to an AB point: a seek when it's on the item playing, else load its item
+   * there. Keeps playing (or not) as before.
+   */
+  function jumpTo(p: AbPoint): void {
+    const a = ensureEl()
+    if (p.index !== store.index) {
+      store.index = p.index
+      loadCurrent(wantPlaying, p.time)
       return
     }
-    applyAdvance(nextOnEnd(store.index, store.playlist.length, store.autoNext, store.loopPlaylist), true)
+    if (Math.abs(a.currentTime - p.time) > 0.05) a.currentTime = p.time
+    armAbTimer(a)
+  }
+
+  function clearAbTimer(): void {
+    clearTimeout(abTimer)
+    abTimer = undefined
+  }
+
+  /**
+   * `timeupdate` only fires about four times a second, so checking for the loop
+   * end there alone overran B by up to a quarter second (half at 2×): into the
+   * next word. While the loop's last item plays, a timer aimed at B does the jump
+   * on time; `timeupdate` stays the fallback where timers are throttled.
+   */
+  function armAbTimer(a: HTMLAudioElement): void {
+    clearAbTimer()
+    if (a.paused) return
+    const left = abSecondsToEnd(store.ab, store.index, a.currentTime)
+    if (left === null) return
+    abTimer = setTimeout(checkAbEnd, Math.max(10, (left / (a.playbackRate || 1)) * 1000))
+  }
+
+  /**
+   * Jump back now if playback is at or past the loop end, else aim the timer at
+   * it. Also runs right after a marker or Loop change: B tapped at (or behind) the
+   * playhead used to play on until the next `timeupdate` before going back.
+   */
+  function checkAbEnd(): void {
+    abTimer = undefined
+    if (!el) return
+    const target = abLoopBack(store.ab, store.index, el.currentTime)
+    if (target) jumpTo(target)
+    else armAbTimer(el) // the media clock lagged the timer: wait out the rest
+  }
+
+  function onEnded(): void {
+    clearStall()
+    clearAbTimer()
+    const loop = abOnEnded(store.ab, store.index)
+    if (loop && 'wrapTo' in loop) {
+      const a = ensureEl()
+      if (loop.wrapTo.index === store.index) {
+        a.currentTime = loop.wrapTo.time
+        attemptPlay(a)
+      } else {
+        store.index = loop.wrapTo.index
+        loadCurrent(true, loop.wrapTo.time)
+      }
+      return
+    }
+    if (loop) applyAdvance({ index: loop.advanceTo }, true)
+    else applyAdvance(nextOnEnd(store.index, store.playlist.length, store.autoNext, store.loopPlaylist), true)
   }
 
   function onError(): void {
@@ -649,8 +719,12 @@ function createEngine(): AudioEngine {
   }
 
   function play(): void {
+    // Nothing queued: the player was closed (which clears the queue) while paused.
+    // The element still holds the old source, so a lock-screen Play would
+    // otherwise resume it with no player on screen.
+    if (!store.current) return
     const a = ensureEl()
-    if (!a.src && store.current) loadCurrent(true)
+    if (!a.src) loadCurrent(true)
     // Parked on a failure (or the element is in an error state) — a tap should
     // reload where it stopped, not `play()` a dead source.
     else if (store.current && (retryPending || a.error)) {
@@ -667,12 +741,18 @@ function createEngine(): AudioEngine {
     if (store.loading) store.loading = false
   }
 
+  /** A manual move: AB markers survive it only inside their region (`abOnJump`). */
+  function jump(index: number): void {
+    store.ab = abOnJump(store.ab, index)
+    applyAdvance({ index }, true)
+  }
+
   function next(): void {
-    if (store.hasNext) applyAdvance({ index: store.index + 1 }, true)
+    if (store.hasNext) jump(store.index + 1)
   }
 
   function prev(): void {
-    if (store.hasPrev) applyAdvance({ index: store.index - 1 }, true)
+    if (store.hasPrev) jump(store.index - 1)
   }
 
   /** Pause and rewind the element, clearing playback flags. */
@@ -683,6 +763,7 @@ function createEngine(): AudioEngine {
     wantPlaying = false
     cancelRetry()
     clearStall()
+    clearAbTimer()
     resumeAt = null
     if (el) {
       el.pause()
@@ -701,11 +782,19 @@ function createEngine(): AudioEngine {
   }
 
   return {
-    setPlaylistAndPlay(items) {
+    setPlaylistAndPlay(items, { keepPlace = false } = {}) {
+      const from = store.current
+      const autoplay = !keepPlace || wantPlaying
       store.setPlaylist(items)
       store.ab = { ...AB_NONE }
-      if (items.length) loadCurrent(true)
-      else stopEl() // an empty rebuild must silence whatever was playing
+      if (!items.length) {
+        stopEl() // an empty rebuild must silence whatever was playing
+        return
+      }
+      // Rebuilding used to restart the page from its first ayah, and start
+      // playback even when paused.
+      if (keepPlace) store.index = resumeIndex(from, items)
+      loadCurrent(autoplay)
     },
     appendToPlaylist(items) {
       if (!items.length || !store.playlist.length) return
@@ -734,20 +823,28 @@ function createEngine(): AudioEngine {
     },
     setSpeed(speed) {
       store.speed = speed
-      if (el) el.playbackRate = speed
+      if (el) {
+        el.playbackRate = speed
+        armAbTimer(el)
+      }
       syncMediaSessionPosition() // keep the lock-screen clock honest at 0.5×/2×
     },
     markA() {
       // Read the element directly, not `store.currentTime` — that only updates on
       // `timeupdate` (browser-throttled, commonly ~250ms), so a tap right after a
       // seek or right at playback start could otherwise land on a stale value.
-      store.ab = setA(store.ab, el?.currentTime ?? store.currentTime)
+      if (store.index < 0) return
+      store.ab = setA(store.ab, store.index, el?.currentTime ?? store.currentTime)
+      checkAbEnd()
     },
     markB() {
-      store.ab = setB(store.ab, el?.currentTime ?? store.currentTime)
+      if (store.index < 0) return
+      store.ab = setB(store.ab, store.index, el?.currentTime ?? store.currentTime)
+      checkAbEnd()
     },
     toggleAbLoop() {
-      store.ab = toggleLoop(store.ab, store.duration)
+      store.ab = toggleLoop(store.ab, store.index, store.duration)
+      checkAbEnd()
     },
     clearAbMarkers() {
       store.ab = clearAb()
@@ -759,6 +856,7 @@ function createEngine(): AudioEngine {
       wantPlaying = false
       cancelRetry()
       clearStall()
+      clearAbTimer()
       el?.pause()
       // Clearing `src` fires `error` on the element; unhooked first, or onError
       // would try the fallback URL and start playing again after dispose.

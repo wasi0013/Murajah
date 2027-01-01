@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { AB_NONE, abRegion, type AbState } from '@/core/audio/abRepeat'
+import { AB_NONE, abReindex, abSliceOf, type AbState } from '@/core/audio/abRepeat'
 import { DEFAULT_PAGE_RECITER, DEFAULT_VERSE_RECITER } from '@/core/audio/defaults'
 import type { PlaylistItem } from '@/core/audio/playlist'
 import type { PlaybackScope } from '@/core/audio/scope'
@@ -45,8 +45,13 @@ export const useAudioStore = defineStore('audio', () => {
    * so the next one always opens full size.
    */
   const minimized = ref(false)
+  // Closing also forgets the queue (every close path stops or has nothing playing
+  // first). It used to stay: reopened on another page, Play resumed the old page's
+  // queue instead of starting the one on screen.
   watch(open, (isOpen) => {
-    if (!isOpen) minimized.value = false
+    if (isOpen) return
+    minimized.value = false
+    reset()
   })
   /**
    * The `name` (e.g. `'NotAllowedError'`) of the most recent rejected `play()`
@@ -64,7 +69,8 @@ export const useAudioStore = defineStore('audio', () => {
   const activePage = computed(() => current.value?.page?.page ?? current.value?.verse?.page ?? null)
   const hasNext = computed(() => index.value < playlist.value.length - 1)
   const hasPrev = computed(() => index.value > 0)
-  const region = computed(() => abRegion(ab.value))
+  /** The loop region's part on the item playing, in seconds (the progress-bar overlay). */
+  const region = computed(() => abSliceOf(ab.value, index.value, duration.value))
   const progress = computed(() => (duration.value > 0 ? currentTime.value / duration.value : 0))
 
   function setPlaylist(items: PlaylistItem[]) {
@@ -87,6 +93,7 @@ export const useAudioStore = defineStore('audio', () => {
   function trimPlaylist(length: number) {
     if (length >= 1 && length < playlist.value.length && index.value < length) {
       playlist.value = playlist.value.slice(0, length)
+      ab.value = abReindex(ab.value, 0, length)
     }
   }
 
@@ -99,6 +106,7 @@ export const useAudioStore = defineStore('audio', () => {
     if (n > 0 && n <= index.value) {
       playlist.value = playlist.value.slice(n)
       index.value -= n
+      ab.value = abReindex(ab.value, n, playlist.value.length)
     }
   }
 

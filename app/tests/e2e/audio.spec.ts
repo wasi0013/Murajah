@@ -266,15 +266,21 @@ test('AB-repeat: setting A then B starts the loop (decision 7a)', async ({ page 
   await expect(loop).toHaveAttribute('aria-pressed', 'true') // auto-on when both set
 })
 
-test('AB-repeat: the Loop button is always usable, even before any A/B marker is set', async ({ page }) => {
+test('AB-repeat: the Loop button is usable before any A/B marker is set, once audio has loaded', async ({ page }) => {
   // Regression: Loop used to be disabled until a marker existed, making "just loop
-  // the whole thing" impossible without first fiddling with A/B. What it does when
-  // pressed (loop the whole item vs. from a marker) is unit-covered in
-  // audio-engine.test.ts, since it depends on the track's duration.
+  // the whole thing" impossible without first fiddling with A/B. Before anything
+  // has loaded there's no item to loop, and a tap used to do nothing at all, so
+  // it waits for that. What it does when pressed (loop the whole item vs. from a
+  // marker) is unit-covered in audio-engine.test.ts.
+  await mockSeekableAudio(page, 5)
   await openReaderPlayer(page)
   await page.getByRole('button', { name: 'More controls' }).click()
   const loop = page.getByRole('button', { name: 'Loop' })
-  await expect(loop).toBeEnabled()
+  await expect(loop).toBeDisabled()
+  await page.getByRole('button', { name: 'Play', exact: true }).click()
+  await expect(loop).toBeEnabled({ timeout: 15_000 })
+  await loop.click()
+  await expect(loop).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('the reader tags words with their verse for highlight sync', async ({ page }) => {
@@ -299,6 +305,10 @@ test('a toggle changed right before closing the reader player still persists (BU
   await page.getByRole('button', { name: 'Close player' }).click() // no wait — inside the debounce
   await expect(page.locator('.player')).toHaveCount(0)
 
+  // Let the write that closing started commit: a reload aborts an IndexedDB
+  // transaction still in flight, which is what made this fail one run in five.
+  // Still well inside the 300ms debounce, so only the flush on close can pass it.
+  await page.waitForTimeout(150)
   await page.reload()
   await page.getByRole('button', { name: 'Recitation audio' }).click()
   await page.getByRole('button', { name: 'More controls' }).click()
@@ -361,3 +371,133 @@ for (const theme of ['light', 'dark', 'sepia'] as const) {
     await expectAxeClean(page, `${theme} — tray`)
   })
 }
+
+// —— Player settings (user reports: A-B repeat, repeat count, reopening, auto-scroll) ——
+
+/**
+ * Serve every recitation file as silence the way the real hosts do: with CORS and
+ * byte-range support, so a source can be seeked before it has fully downloaded
+ * (an A-B loop back to an earlier ayah resumes at A that way). Also records each
+ * `<audio>` the engine creates.
+ */
+async function mockSeekableAudio(page: Page, seconds: number): Promise<void> {
+  await page.addInitScript(() => {
+    const Native = window.Audio
+    const seen: HTMLAudioElement[] = []
+    ;(window as unknown as { __audios: HTMLAudioElement[] }).__audios = seen
+    window.Audio = function (src?: string) {
+      const el = new Native(src)
+      seen.push(el)
+      return el
+    } as unknown as typeof Audio
+  })
+  const wav = silentWav(seconds)
+  const headers = { 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes' }
+  await page.route(/\.mp3(\?.*)?$/, (route) => {
+    const m = /bytes=(\d+)-(\d*)/.exec(route.request().headers()['range'] ?? '')
+    if (!m) return route.fulfill({ status: 200, contentType: 'audio/wav', headers, body: wav })
+    const from = Number(m[1])
+    const to = m[2] ? Number(m[2]) : wav.length - 1
+    return route.fulfill({
+      status: 206,
+      contentType: 'audio/wav',
+      headers: { ...headers, 'Content-Range': `bytes ${from}-${to}/${wav.length}` },
+      body: wav.subarray(from, to + 1),
+    })
+  })
+}
+
+const elementTime = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __audios: HTMLAudioElement[] }).__audios.at(-1)?.currentTime ?? -1)
+
+test('A on one ayah and B on the next loop back to A on the first ayah (BUG: A was dropped)', async ({ page }) => {
+  await mockSeekableAudio(page, 3)
+  await openReaderPlayer(page)
+  await page.getByRole('button', { name: 'More controls' }).click()
+  const markA = page.getByRole('button', { name: /^A/ })
+  const markB = page.getByRole('button', { name: /^B/ })
+  await expect(markA).toBeDisabled() // nothing loaded yet: a tap would do nothing
+  await page.getByRole('button', { name: 'Play', exact: true }).click()
+  const now = page.locator('.now')
+  await expect.poll(() => elementTime(page), { timeout: 15_000 }).toBeGreaterThan(1)
+  await markA.click()
+
+  await expect(now).toHaveText('Ayah 1:2', { timeout: 10_000 })
+  await expect(markA).toContainText('1:1') // still set, naming its ayah
+  await expect.poll(() => elementTime(page)).toBeGreaterThan(0.5)
+  await markB.click() // loop 1:1 (from A) to 1:2 (to B)
+
+  await expect(now).toHaveText('Ayah 1:1')
+  await expect.poll(() => elementTime(page)).toBeGreaterThan(0.9) // resumed at A, not from 0
+  await expect(now).toHaveText('Ayah 1:2', { timeout: 10_000 })
+  await expect(now).toHaveText('Ayah 1:1', { timeout: 10_000 }) // and round again
+  await expect(page.getByRole('button', { name: 'Loop', exact: true })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('changing the repeat count keeps the ayah playing instead of restarting the page', async ({ page }) => {
+  await mockSeekableAudio(page, 1)
+  await openReaderPlayer(page)
+  await page.getByRole('button', { name: 'More controls' }).click()
+  await page.getByRole('button', { name: 'Play', exact: true }).click()
+  const now = page.locator('.now')
+  await expect(now).toHaveText('Ayah 1:3', { timeout: 15_000 })
+  await page.getByRole('button', { name: 'More repeats' }).click()
+  // Watch through the rebuild: it used to land back on 1:1.
+  const seen = new Set<string>()
+  for (let i = 0; i < 15; i++) {
+    seen.add(await now.innerText())
+    await page.waitForTimeout(100)
+  }
+  expect([...seen].every((label) => /^Ayah 1:[34]$/.test(label))).toBe(true)
+})
+
+test('reopening the player on another page plays that page (BUG: it resumed the old queue)', async ({ page }) => {
+  await mockSeekableAudio(page, 3)
+  await openReaderPlayer(page)
+  await page.getByRole('button', { name: 'Play', exact: true }).click()
+  await expect(page.locator('.now')).toHaveText('Ayah 1:1', { timeout: 15_000 })
+  await page.getByRole('button', { name: 'Close player' }).click()
+  await page.getByRole('button', { name: 'Go to next page' }).click()
+  await page.getByRole('button', { name: 'Go to next page' }).click()
+  await expect(page.getByText('Page 3 / 604')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Recitation audio' }).click()
+  await page.getByRole('button', { name: 'Play', exact: true }).click()
+  await expect(page.locator('.now')).toHaveText(/^Ayah 2:/, { timeout: 15_000 })
+})
+
+test('auto-scroll follows a verse playing behind the docked player on a phone (BUG: it counted as on screen)', async ({ page }) => {
+  test.setTimeout(90_000)
+  await page.setViewportSize({ width: 390, height: 700 })
+  await mockSeekableAudio(page, 4) // long enough that the next verse can't do the scrolling for it
+  await page.goto('/read/page/50')
+  await page.getByRole('button', { name: 'Recitation audio' }).click()
+  await expect(page.locator('.player')).toBeVisible()
+
+  // A verse that ends behind the player but still inside the window: the case
+  // the old window-based check called "on screen" and never scrolled to.
+  const hidden = await page.evaluate(() => {
+    const playerTop = document.querySelector('.player')!.getBoundingClientRect().top
+    const last = new Map<string, number>()
+    for (const w of document.querySelectorAll<HTMLElement>('.surface .word[data-verse]')) {
+      last.set(w.dataset.verse!, w.getBoundingClientRect().bottom)
+    }
+    for (const [verse, bottom] of last) if (bottom > playerTop && bottom <= window.innerHeight) return verse
+    return null
+  })
+  test.skip(!hidden, 'no verse ends behind the player at this size')
+
+  await page.getByRole('button', { name: 'Play', exact: true }).click()
+  await expect(page.locator('.now')).toHaveText(`Ayah ${hidden}`, { timeout: 60_000 })
+  await expect
+    .poll(
+      () =>
+      page.evaluate((verse) => {
+        const playerTop = document.querySelector('.player')!.getBoundingClientRect().top
+        const words = [...document.querySelectorAll(`.surface .word[data-verse="${verse}"]`)]
+        return Math.max(...words.map((w) => w.getBoundingClientRect().bottom)) <= playerTop
+      }, hidden),
+      { timeout: 2500 },
+    )
+    .toBe(true)
+})

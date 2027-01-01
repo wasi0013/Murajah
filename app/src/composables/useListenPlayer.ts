@@ -24,7 +24,7 @@ export function useListenPlayer() {
   let qpcNav: NavIndex | null = null
   let lastScope: PlaybackScope | null = null
 
-  async function play(scope: PlaybackScope): Promise<void> {
+  async function play(scope: PlaybackScope, opts: { keepPlace?: boolean } = {}): Promise<void> {
     lastScope = scope
     store.lastListenScope = scope
     store.open = true
@@ -34,7 +34,7 @@ export function useListenPlayer() {
       qpcNav ??= await data.getNavIndex('qpc')
       const page = listenReciter(store.pageReciterId)
       const verse = verseReciter(page.id)
-      engine.setPlaylistAndPlay(buildScopePlaylist(scope, page, verse, qpcNav))
+      engine.setPlaylistAndPlay(buildScopePlaylist(scope, page, verse, qpcNav), opts)
     } catch (error) {
       // Caller (ListenView) fires this with `void player.play(...)` —
       // fire-and-forget. See `reportAudioStartError`'s doc comment for why
@@ -46,9 +46,9 @@ export function useListenPlayer() {
     }
   }
 
-  /** Rebuild the last scope after a reciter change (speed applies live, no rebuild). */
+  /** Rebuild the last scope after a reciter change (speed applies live, no rebuild), staying in place. */
   async function restart(): Promise<void> {
-    if (lastScope) await play(lastScope)
+    if (lastScope) await play(lastScope, { keepPlace: true })
   }
 
   return { play, restart }

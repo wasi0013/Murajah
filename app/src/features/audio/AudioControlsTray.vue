@@ -5,6 +5,7 @@ import Icon from '@/components/Icon.vue'
 import { useAudioEngine } from '@/composables/useAudioEngine'
 import { useAudioStore } from '@/stores/audio'
 import { useI18n } from '@/core/i18n'
+import type { AbPoint } from '@/core/audio/abRepeat'
 
 /**
  * The expandable advanced tray (7.2.2): AB-repeat, speed, repeat-count /
@@ -12,9 +13,10 @@ import { useI18n } from '@/core/i18n'
  * Kept out of the always-visible mini-player so the default surface stays simple.
  *
  * AB-repeat is driven entirely by the engine's reducer (`core/audio/abRepeat.ts`):
- * setting both A and B starts the loop immediately; setting B alone loops from the
- * start; and the Loop button — always tappable, not just once markers exist — loops
- * the whole item with no markers, or fills in whichever end is missing (start or
+ * markers are points in the queue, so A and B can sit on different ayahs. Setting
+ * both starts the loop immediately; setting B alone loops from the start of its
+ * ayah; and the Loop button — tappable once an item is loaded, not just once
+ * markers exist — loops the whole item with no markers, or fills in whichever end is missing (start or
  * duration) so a lone A marker can be turned into "loop from here to the end" right
  * away, without waiting for the item to finish playing once first.
  * Changing repeat-count or the spaced drill needs the playlist rebuilt, so those
@@ -36,6 +38,20 @@ const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2]
 const hasA = computed(() => store.ab.a !== null)
 const hasB = computed(() => store.ab.b !== null)
 const hasMarkers = computed(() => hasA.value || hasB.value)
+/**
+ * Markers need an item loaded; Loop also needs its length (to fill in a missing
+ * end). Before that a tap did nothing. Markers don't wait for the length, which
+ * resets at every ayah: a tap right at the boundary would be swallowed.
+ */
+const canMark = computed(() => store.index >= 0)
+const canLoop = computed(() => canMark.value && store.duration > 0)
+
+/** "1.2s", or "2:255 · 1.2s" for a marker on another ayah than the one playing. */
+function markerLabel(p: AbPoint): string {
+  const time = t('audio.secondsShort', { n: p.time.toFixed(1) })
+  const verse = p.index !== store.index ? store.playlist[p.index]?.verse : undefined
+  return verse ? `${verse.surah}:${verse.ayah} · ${time}` : time
+}
 
 function setRepeat(n: number) {
   store.repeatCount = Math.max(1, Math.min(9, n))
@@ -58,24 +74,27 @@ function toggleSpaced() {
           class="chip ab"
           :class="{ on: hasA }"
           :aria-pressed="hasA"
+          :disabled="!canMark"
           @click="engine.markA()"
         >
-          A<span v-if="hasA" class="ab-time">{{ t('audio.secondsShort', { n: store.ab.a!.toFixed(1) }) }}</span>
+          A<span v-if="hasA" class="ab-time">{{ markerLabel(store.ab.a!) }}</span>
         </button>
         <button
           type="button"
           class="chip ab"
           :class="{ on: hasB }"
           :aria-pressed="hasB"
+          :disabled="!canMark"
           @click="engine.markB()"
         >
-          B<span v-if="hasB" class="ab-time">{{ t('audio.secondsShort', { n: store.ab.b!.toFixed(1) }) }}</span>
+          B<span v-if="hasB" class="ab-time">{{ markerLabel(store.ab.b!) }}</span>
         </button>
         <button
           type="button"
           class="chip"
           :class="{ on: store.ab.loop }"
           :aria-pressed="store.ab.loop"
+          :disabled="!canLoop && !store.ab.loop"
           @click="engine.toggleAbLoop()"
         >
           <Icon :icon="Repeat" :size="15" />

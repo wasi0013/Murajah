@@ -109,3 +109,25 @@ export function buildPagePlaylist(pages: readonly number[], reciter: PageReciter
   }
   return items
 }
+
+/**
+ * Where a rebuilt queue should pick up so the listener stays in place: the first
+ * time `from`'s ayah plays in `items` (a spaced drill reaches each ayah later on),
+ * else its page (and part), else the top.
+ */
+export function resumeIndex(from: PlaylistItem | null, items: readonly PlaylistItem[]): number {
+  if (!from) return 0
+  const verse = from.verse
+  if (verse) {
+    const i = items.findIndex((it) => it.verse?.surah === verse.surah && it.verse.ayah === verse.ayah)
+    if (i >= 0) return i
+  }
+  const part = from.page
+  if (part) {
+    const i = items.findIndex((it) => it.page?.page === part.page && it.page.part === part.part)
+    if (i >= 0) return i
+  }
+  const page = from.page?.page ?? from.verse?.page
+  const i = items.findIndex((it) => (it.page?.page ?? it.verse?.page) === page)
+  return i >= 0 ? i : 0
+}

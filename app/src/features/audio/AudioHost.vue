@@ -120,11 +120,11 @@ function ownsQueue(list: readonly PlaylistItem[]): boolean {
   return list.length > 0 && list.every((item) => props.pages.includes(itemPage(item) ?? -1))
 }
 
-async function startHere(): Promise<void> {
+async function startHere(keepPlace = false): Promise<void> {
   generation++
   lookahead = null
   const before = store.playlist
-  await player.start(ctx())
+  await player.start(ctx(), { keepPlace })
   if (store.playlist !== before) ownPlaylist = store.playlist
 }
 
@@ -224,8 +224,9 @@ function onRebuild() {
   // Not `player.restart()`: playback may have been started by a different
   // view entirely (Listen, Today) whose own player instance holds the
   // context, not this one's. Always rebuild from what's actually on screen
-  // here, same as the exhausted-callback and page-follow watcher above.
-  void startHere()
+  // here, same as the exhausted-callback and page-follow watcher above —
+  // but from the ayah/page playing now, and only playing if it was.
+  void startHere(true)
 }
 function onClose() {
   engine.stop()

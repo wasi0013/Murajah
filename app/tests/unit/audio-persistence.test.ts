@@ -138,6 +138,32 @@ describe('useAudioPersistence', () => {
     expect(await loadAudioPrefs()).toMatchObject({ loopPlaylist: true })
   })
 
+  it('keeps a setting changed while the stored prefs were still loading (BUG: the load overwrote it)', async () => {
+    await saveAudioPrefs({ loopPlaylist: false, speed: 0.75 })
+    const store = useAudioStore()
+    const loaded = useAudioPersistence(store).hydrate()
+    store.loopPlaylist = true // the player opened and was toggled before the read landed
+    expect(await loaded).toBe(true)
+    expect(store.loopPlaylist).toBe(true)
+    expect(store.speed).toBe(0.75) // untouched settings still come from storage
+    await tick(360)
+    expect(await loadAudioPrefs()).toMatchObject({ loopPlaylist: true, speed: 0.75 })
+  })
+
+  it('saves a change made just before the view closed, even while the load was in flight (BUG: it was dropped)', async () => {
+    await saveAudioPrefs({ verseReciterId: 'ali_jaber' })
+    const store = useAudioStore()
+    const p = useAudioPersistence(store)
+    const loaded = p.hydrate()
+    store.loopPlaylist = true
+    await nextTick()
+    p.dispose() // the reader's player closed inside the load
+    await loaded
+    await tick(360)
+    // Saved, and without clobbering the stored reciter with the default.
+    expect(await loadAudioPrefs()).toMatchObject({ loopPlaylist: true, verseReciterId: 'ali_jaber' })
+  })
+
   it('does not re-apply storage on a second hydrate of the same store (BUG: reopening the player on another view reverted a just-made change back to the last saved value)', async () => {
     await saveAudioPrefs({ loopPlaylist: false })
     const store = useAudioStore()

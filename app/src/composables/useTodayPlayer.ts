@@ -26,13 +26,13 @@ export function useTodayPlayer() {
   let qpcNav: NavIndex | null = null
   let lastSource: TodaySource | null = null
 
-  async function play(source: TodaySource): Promise<void> {
+  async function play(source: TodaySource, opts: { keepPlace?: boolean } = {}): Promise<void> {
     lastSource = source
     store.open = true
     store.loading = true
     try {
       if (source.kind === 'pages') {
-        engine.setPlaylistAndPlay(buildPagePlaylist(source.pages, pageReciter(store.pageReciterId)))
+        engine.setPlaylistAndPlay(buildPagePlaylist(source.pages, pageReciter(store.pageReciterId)), opts)
         return
       }
       await data.init()
@@ -49,6 +49,7 @@ export function useTodayPlayer() {
           repeatCount: store.repeatCount,
           spaced: store.spaced,
         }),
+        opts,
       )
     } catch (error) {
       // Caller (TodayAudioPlayer) fires this with `void player.play(...)` —
@@ -61,9 +62,9 @@ export function useTodayPlayer() {
     }
   }
 
-  /** Rebuild playback for the last source (after a reciter change). */
+  /** Rebuild playback for the last source (a reciter or drill change), staying in place. */
   async function restart(): Promise<void> {
-    if (lastSource) await play(lastSource)
+    if (lastSource) await play(lastSource, { keepPlace: true })
   }
 
   return { play, restart }

@@ -8,6 +8,7 @@ import { useOnboardingStore } from '@/stores/onboarding'
 import { hydrateLocale, useI18n } from '@/core/i18n'
 import { useListeningTime } from '@/composables/useListeningTime'
 import { useProgressPersistence } from '@/composables/useProgressPersistence'
+import { useAudioPersistence } from '@/composables/useAudioPersistence'
 import { mushafLink } from '@/core/navigation/readerLinks'
 import { DISCORD_URL, PLAY_STORE_URL } from '@/core/links'
 import ToastContainer from '@/components/ToastContainer.vue'
@@ -34,6 +35,8 @@ void hydrateLocale()
 // just awaits this same load, so no route can be missing a save path for
 // progress mutated from outside its own lifetime (e.g. useListeningTime below).
 void useProgressPersistence().hydrate()
+// Audio settings likewise: loaded once, before any player opens.
+void useAudioPersistence().hydrate()
 useListeningTime()
 
 // Never-onboarded (first visit) or a fresh install after "Reset app" — both

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
+import { nextTick } from 'vue'
 import { useAudioEngine, __resetAudioEngine } from '@/composables/useAudioEngine'
 import { useAudioStore } from '@/stores/audio'
 import type { PlaylistItem } from '@/core/audio/playlist'
@@ -282,10 +283,10 @@ describe('useAudioEngine wiring', () => {
     el().fireTime(5) // store.currentTime is now 5...
     el().currentTime = 7 // ...but the element has since moved on, no timeupdate yet
     engine.markA()
-    expect(store.ab.a).toBe(7)
+    expect(store.ab.a).toEqual({ index: 0, time: 7 })
   })
 
-  it('only-A, no explicit Loop tap: reaching the end advances normally, does not force a loop', () => {
+  it('only-A, no explicit Loop tap: reaching the end advances normally and keeps A for a B further on', () => {
     const engine = useAudioEngine()
     const store = useAudioStore()
     engine.setPlaylistAndPlay([item('a.mp3'), item('b.mp3')])
@@ -293,9 +294,9 @@ describe('useAudioEngine wiring', () => {
     el().fireTime(4)
     engine.markA() // A = 4, no B yet, loop still off
     el().fire('ended')
-    // Advancing to a new item clears the bookmark (it was scoped to item 0) rather
-    // than forcing a loop on it — see the dedicated leak-regression tests below.
-    expect(store.ab).toEqual({ a: null, b: null, loop: false })
+    // BUG regression: advancing used to throw A away, so a B on the next ayah
+    // looped [0, B] there instead of A to B.
+    expect(store.ab).toEqual({ a: { index: 0, time: 4 }, b: null, loop: false })
     expect(store.index).toBe(1) // advanced normally (autoplay-next is on by default)
   })
 
@@ -307,7 +308,7 @@ describe('useAudioEngine wiring', () => {
     el().fireTime(4)
     engine.markA() // A = 4
     engine.toggleAbLoop()
-    expect(store.ab).toEqual({ a: 4, b: 20, loop: true })
+    expect(store.ab).toEqual({ a: { index: 0, time: 4 }, b: { index: 0, time: 20 }, loop: true })
     el().fireTime(20) // cross the end
     expect(el().currentTime).toBe(4) // looped back to A without ever needing `ended`
   })
@@ -318,7 +319,7 @@ describe('useAudioEngine wiring', () => {
     engine.setPlaylistAndPlay([item('a.mp3')])
     el().fireMeta(15)
     engine.toggleAbLoop()
-    expect(store.ab).toEqual({ a: 0, b: 15, loop: true })
+    expect(store.ab).toEqual({ a: { index: 0, time: 0 }, b: { index: 0, time: 15 }, loop: true })
   })
 
   it('placing B alone loops from the beginning immediately', () => {
@@ -328,7 +329,7 @@ describe('useAudioEngine wiring', () => {
     el().fireMeta(20)
     el().fireTime(6)
     engine.markB()
-    expect(store.ab).toEqual({ a: 0, b: 6, loop: true })
+    expect(store.ab).toEqual({ a: { index: 0, time: 0 }, b: { index: 0, time: 6 }, loop: true })
   })
 
   it('BUG regression: an AB loop set on one item does not survive a manual next()', () => {
@@ -372,6 +373,7 @@ describe('useAudioEngine wiring', () => {
     engine.markB() // region [5,10] on item 0
 
     engine.next() // -> item 1, ab is now cleared (see the test above)
+    el().currentTime = 0 // a real load() starts the new source at 0; the fake keeps the old position
     el().fireMeta(6) // item 1 is only 6s long
     el().fire('ended') // plays through to its own natural end
 
@@ -393,9 +395,167 @@ describe('useAudioEngine wiring', () => {
     el().fireTime(8)
     engine.markB() // region [2,8], loop on
     el().fire('ended') // reaches the end before timeupdate caught the crossing
-    expect(store.ab).toEqual({ a: 2, b: 8, loop: true }) // still armed
+    expect(store.ab).toEqual({ a: { index: 0, time: 2 }, b: { index: 0, time: 8 }, loop: true }) // still armed
     expect(el().currentTime).toBe(2) // wrapped to region start, same item
     expect(store.index).toBe(0)
+  })
+
+  describe('AB across ayahs (BUG: A was dropped on the next ayah, and B there looped [0, B])', () => {
+    const v = (ayah: number) => item(`1-${ayah}.mp3`, `1-${ayah}.mp3`, { surah: 1, ayah, page: 1 })
+
+    it('A on one ayah and B on a later one loop back to A, loading its ayah again', () => {
+      const engine = useAudioEngine()
+      const store = useAudioStore()
+      engine.setPlaylistAndPlay([v(1), v(2), v(3)])
+      el().fireMeta(6)
+      el().fireTime(2)
+      engine.markA()
+      el().fire('ended') // on to ayah 2
+      expect(store.index).toBe(1)
+      el().fireMeta(5)
+      el().fireTime(2.5)
+      el().currentTime = 3
+      engine.markB() // at the playhead, so it goes straight back to A
+      expect(store.ab).toEqual({ a: { index: 0, time: 2 }, b: { index: 1, time: 3 }, loop: true })
+      expect(store.index).toBe(0)
+      expect(el().src).toBe('1-1.mp3')
+      expect(el().currentTime).toBe(2) // resumed at A once the ayah started
+      expect(store.ab.loop).toBe(true)
+
+      el().fire('ended') // A's ayah done: on to B's
+      expect(store.index).toBe(1)
+      el().fireTime(3.1) // crosses B again
+      expect(store.index).toBe(0)
+    })
+
+    it('inside the region an ayah ending moves to the next one even with autoplay-next off', () => {
+      const engine = useAudioEngine()
+      const store = useAudioStore()
+      engine.setPlaylistAndPlay([v(1), v(2), v(3)])
+      el().fireMeta(6)
+      el().fireTime(2)
+      engine.markA()
+      store.ab = { ...store.ab, b: { index: 1, time: 3 }, loop: true }
+      store.autoNext = false
+      el().fire('ended')
+      expect(store.index).toBe(1)
+      expect(el().play).toHaveBeenCalled()
+    })
+
+    it('next() inside the region keeps the loop; leaving it clears the markers', () => {
+      const engine = useAudioEngine()
+      const store = useAudioStore()
+      engine.setPlaylistAndPlay([v(1), v(2), v(3)])
+      store.ab = { a: { index: 0, time: 1 }, b: { index: 1, time: 3 }, loop: true }
+      engine.next()
+      expect(store.ab.loop).toBe(true)
+      engine.next()
+      expect(store.ab).toEqual({ a: null, b: null, loop: false })
+    })
+  })
+
+  describe('AB loop end timing (BUG: playback ran up to a quarter second past B)', () => {
+    beforeEach(() => vi.useFakeTimers())
+    afterEach(() => vi.useRealTimers())
+
+    it('jumps back at B on a timer, without waiting for the next timeupdate', () => {
+      const engine = useAudioEngine()
+      engine.setPlaylistAndPlay([item('a.mp3')])
+      el().fireMeta(30)
+      el().fireTime(5)
+      engine.markA()
+      el().fireTime(10)
+      engine.markB() // region [5, 10]
+      el().fireTime(5.5) // looping; next stop is B, 4.5s away at 1×
+      el().currentTime = 9.99
+      vi.advanceTimersByTime(4400)
+      expect(el().currentTime).toBe(9.99) // not yet
+      el().currentTime = 10.001 // the media clock reaches B
+      vi.advanceTimersByTime(200)
+      expect(el().currentTime).toBe(5)
+    })
+
+    it('B tapped at the playhead jumps back to A straight away', () => {
+      const engine = useAudioEngine()
+      engine.setPlaylistAndPlay([item('a.mp3')])
+      el().fireMeta(30)
+      el().fireTime(5)
+      engine.markA()
+      el().currentTime = 10 // no timeupdate since
+      engine.markB()
+      expect(el().currentTime).toBe(5)
+    })
+
+    it('aims the timer by playback speed', () => {
+      const engine = useAudioEngine()
+      engine.setSpeed(2)
+      engine.setPlaylistAndPlay([item('a.mp3')])
+      el().fireMeta(30)
+      el().fireTime(5)
+      engine.markA()
+      el().fireTime(10)
+      engine.markB()
+      el().fireTime(6) // 4s of audio to B = 2s of wall time at 2×
+      el().currentTime = 10
+      vi.advanceTimersByTime(2000)
+      expect(el().currentTime).toBe(5)
+    })
+  })
+
+  describe('rebuilding the queue after a settings change (BUG: it restarted the page, and started playback)', () => {
+    const v = (ayah: number) => item(`1-${ayah}.mp3`, `1-${ayah}.mp3`, { surah: 1, ayah, page: 1 })
+
+    it('keeps the ayah playing, at its first place in the new queue', () => {
+      const engine = useAudioEngine()
+      const store = useAudioStore()
+      engine.setPlaylistAndPlay([v(1), v(2), v(3)])
+      engine.next()
+      engine.next() // on ayah 3
+      engine.setPlaylistAndPlay([v(1), v(1), v(2), v(2), v(3), v(3)], { keepPlace: true }) // repeat ×2
+      expect(store.index).toBe(4)
+      expect(el().src).toBe('1-3.mp3')
+      expect(el().paused).toBe(false)
+    })
+
+    it('stays paused when it was paused', () => {
+      const engine = useAudioEngine()
+      const store = useAudioStore()
+      engine.setPlaylistAndPlay([v(1), v(2), v(3)])
+      engine.next()
+      engine.pause()
+      el().play.mockClear()
+      engine.setPlaylistAndPlay([v(1), v(1), v(2), v(2), v(3), v(3)], { keepPlace: true })
+      expect(store.index).toBe(2)
+      expect(el().play).not.toHaveBeenCalled()
+      expect(store.loading).toBe(false)
+    })
+  })
+
+  it('a lock-screen Play after the player closed while paused does not resume the old audio', async () => {
+    const engine = useAudioEngine()
+    const store = useAudioStore()
+    store.open = true
+    engine.setPlaylistAndPlay([item('page1.mp3')])
+    await nextTick()
+    engine.pause()
+    store.open = false // left the reader while paused: closed, queue cleared, engine not stopped
+    await nextTick()
+    el().play.mockClear()
+    engine.play()
+    expect(el().play).not.toHaveBeenCalled()
+  })
+
+  it('closing the player forgets the queue (BUG: reopened elsewhere, Play resumed the old page)', async () => {
+    const engine = useAudioEngine()
+    const store = useAudioStore()
+    store.open = true
+    engine.setPlaylistAndPlay([item('page1.mp3')])
+    await nextTick()
+    engine.stop()
+    store.open = false
+    await nextTick()
+    expect(store.playlist).toEqual([])
+    expect(store.current).toBeNull()
   })
 
   it('playback rate is reasserted on loadedmetadata/durationchange, surviving a WebView reset on load()', () => {

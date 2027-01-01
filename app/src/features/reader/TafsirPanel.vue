@@ -10,6 +10,7 @@ import { useReaderStore } from '@/stores/reader'
 import { usePagerIcons } from '@/composables/usePagerIcons'
 import { lazyComponent } from '@/composables/lazyComponent'
 import { useI18n } from '@/core/i18n'
+import { isOutOfView } from '@/core/reader/visibility'
 
 /**
  * Verse-study surface — one card per ayah with the Arabic, the English (Saheeh)
@@ -101,9 +102,7 @@ watch(
     void nextTick(() => {
       const el = rootEl.value?.querySelector<HTMLElement>(`.verse[data-verse="${verse}"]`)
       if (!el) return
-      const rect = el.getBoundingClientRect()
-      const offscreen = rect.top < 0 || rect.bottom > window.innerHeight
-      if (!offscreen) return
+      if (!isOutOfView(el)) return
       const reduce =
         typeof window.matchMedia === 'function' &&
         window.matchMedia('(prefers-reduced-motion: reduce)').matches

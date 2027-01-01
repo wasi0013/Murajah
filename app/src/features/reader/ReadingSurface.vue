@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Layout, PageChunk, Word } from '@/core/data/types'
+import { isOutOfView } from '@/core/reader/visibility'
 
 /**
  * Static styled mushaf page — the visual core the Phase 3 reader wraps with
@@ -223,11 +224,12 @@ watch(
     if (!key || props.autoScroll === false) return
     void nextTick(() => {
       const root = surfaceEl.value
-      const el = root?.querySelector<HTMLElement>(`.word[data-verse="${key}"]`)
+      const words = root?.querySelectorAll<HTMLElement>(`.word[data-verse="${key}"]`)
+      const el = words?.[0]
       if (!el) return
-      const rect = el.getBoundingClientRect()
-      const offscreen = rect.top < 0 || rect.bottom > window.innerHeight
-      if (!offscreen) return
+      // The whole verse: one that starts above the player but ends behind it
+      // still needs the scroll.
+      if (!isOutOfView(el, words[words.length - 1])) return
       const reduce =
         typeof window.matchMedia === 'function' &&
         window.matchMedia('(prefers-reduced-motion: reduce)').matches

@@ -45,11 +45,12 @@ export function useQariPlayer() {
     })
   }
 
-  async function start(ctx: QariContext): Promise<void> {
+  /** `keepPlace`: a rebuild after a settings change — see `setPlaylistAndPlay`. */
+  async function start(ctx: QariContext, opts: { keepPlace?: boolean } = {}): Promise<void> {
     store.open = true
     store.loading = true
     try {
-      engine.setPlaylistAndPlay(await build(ctx))
+      engine.setPlaylistAndPlay(await build(ctx), opts)
     } catch (error) {
       // Caller (AudioHost) fires this with `void player.start(ctx())` —
       // fire-and-forget. See `reportAudioStartError`'s doc comment for why

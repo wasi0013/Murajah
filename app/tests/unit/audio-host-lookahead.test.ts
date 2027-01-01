@@ -154,7 +154,7 @@ describe('AudioHost — next-page lookahead', () => {
     start.mockClear()
     current.value = 9
     await settle()
-    expect(start).toHaveBeenCalledWith({ view: 'text', layout: 'qpc', pages: [9] })
+    expect(start).toHaveBeenCalledWith({ view: 'text', layout: 'qpc', pages: [9] }, { keepPlace: false })
   })
 
   it('no lookahead with loop-playlist on, autoplay-next off, or at the last page', async () => {
