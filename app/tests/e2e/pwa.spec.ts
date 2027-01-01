@@ -52,6 +52,20 @@ test('desktop/Android: registers the SW at the plain URL, scope /, no query', as
   expect(scriptURL).toMatch(/\/service-worker\.js$/)
 })
 
+test('offline reload: the app shell and the tab-bar logo come from the precache', async ({ page, context }) => {
+  await page.goto('/')
+  await page.evaluate(() => navigator.serviceWorker.ready)
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true)
+
+  await context.setOffline(true)
+  await page.reload()
+  const logo = page.locator('img[src="/logo-96.png"]').first()
+  await expect(logo).toBeAttached({ timeout: 10_000 })
+  // Decoded, not a broken-image placeholder.
+  await expect.poll(() => logo.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true)
+  await context.setOffline(false)
+})
+
 test('iOS/iPadOS: registers with ?platform=ios (device gate honors platform+touch, not just UA)', async ({ page }) => {
   // Precise property overrides (not Playwright's built-in device descriptors,
   // which don't cover `navigator.platform`/`maxTouchPoints`) — reproduces the

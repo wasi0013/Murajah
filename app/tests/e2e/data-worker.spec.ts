@@ -21,7 +21,7 @@ test('reader loads page 1 data + fonts through the Web Worker', async ({ page })
   expect(requests.some((u) => /\/data\/qpc\/pages\/1\.json\?v=/.test(u))).toBe(true)
 
   // Tajweed is on by default, so the coloured tajweed font loads for the current
-  // page (+ the prefetched neighbour, requested once page 1 is ready) — never
+  // page (+ the prefetched neighbour, requested once page 1 is ready), never
   // the whole 604-page set.
   expect(requests.some((u) => u.endsWith('/fonts/tajweed/p1.woff2'))).toBe(true)
   await expect.poll(() => requests.some((u) => u.endsWith('/fonts/tajweed/p2.woff2'))).toBe(true)

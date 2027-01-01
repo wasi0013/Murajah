@@ -1,5 +1,5 @@
 /**
- * "The first screen of real content is up" — the point after which background
+ * "The first screen of real content is up": the point after which background
  * network work (service-worker precache, idle chunk warm-ups) may start.
  *
  * On a slow link every byte fetched before the first Quran page competes with
