@@ -1,7 +1,6 @@
 import { FontLoader } from './fontLoader'
 import { createFontCache, type FontCache } from './fontCache'
 import { createFetchTransport } from '@/core/data/transport'
-import { createWorkerTransport, workersSupported } from '@/core/data/workerTransport'
 
 export { FontLoader } from './fontLoader'
 export { createFontCache, type FontCache } from './fontCache'
@@ -19,11 +18,12 @@ function sharedFontCache(): FontCache {
   return cacheSingleton
 }
 
-/** Shared app-wide FontLoader (lazily created). */
+/**
+ * Shared app-wide FontLoader (lazily created). Its transport only ever fetches
+ * the (tiny) font manifest, so a main-thread fetch: it used to start a second
+ * data worker for this one request, and wait for that worker's script to load.
+ */
 export function getFontLoader(): FontLoader {
-  if (!loaderSingleton) {
-    const transport = workersSupported() ? createWorkerTransport() : createFetchTransport()
-    loaderSingleton = new FontLoader(transport, sharedFontCache())
-  }
+  if (!loaderSingleton) loaderSingleton = new FontLoader(createFetchTransport(), sharedFontCache())
   return loaderSingleton
 }

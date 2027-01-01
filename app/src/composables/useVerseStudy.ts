@@ -56,9 +56,21 @@ export function useVerseStudy(
     }
     const page = reader.page
     const layout = reader.layout
+    const tajweed = reader.tajweed
     loading.value = true
     try {
       await Promise.all([data.init(), fonts.init()])
+      // The page chunk and font don't depend on the mapping: start them now so
+      // they download alongside it and the tafsir, not one after another.
+      // (No-op catches keep an early failure from surfacing as an unhandled
+      // rejection before the awaits below attach their own handling.)
+      const ckey = `${layout}:${page}`
+      const cachedChunk = chunkCache.get(ckey)
+      const chunkP = cachedChunk ? Promise.resolve(cachedChunk) : data.getPage(layout, page)
+      const familyP = fonts.ensure(fontReq())
+      chunkP.catch(() => {})
+      familyP.catch(() => {})
+
       let mapping = mappingCache.get(layout)
       if (!mapping) {
         mapping = await data.getTafsirMapping(layout)
@@ -66,12 +78,8 @@ export function useVerseStudy(
       }
       const verses = mapping[String(page)] ?? []
 
-      const ckey = `${layout}:${page}`
-      let chunk = chunkCache.get(ckey)
-      if (!chunk) {
-        chunk = await data.getPage(layout, page)
-        chunkCache.set(ckey, chunk)
-      }
+      const chunk = await chunkP
+      chunkCache.set(ckey, chunk)
 
       const surahs = [...new Set(verses.map((v) => Number(v.split(':')[0])))]
       await Promise.all([
@@ -90,9 +98,9 @@ export function useVerseStudy(
           }
         }),
       ])
-      const family = await fonts.ensure(fontReq())
+      const family = await familyP
 
-      if (!reader.tafsir || reader.page !== page || reader.layout !== layout) return
+      if (!reader.tafsir || reader.page !== page || reader.layout !== layout || reader.tajweed !== tajweed) return
       fontFamily.value = family
 
       const byVerse = new Map<string, string[]>()

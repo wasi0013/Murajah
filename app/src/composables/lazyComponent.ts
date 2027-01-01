@@ -2,6 +2,7 @@ import { defineAsyncComponent, type AsyncComponentLoader } from 'vue'
 import { toast } from '@/composables/useToast'
 import { t } from '@/core/i18n'
 import { isLikelyOffline } from '@/core/network/offline'
+import { afterFirstContent } from '@/core/perf/firstContent'
 
 /** One retry (two attempts total) before giving up — network blips are
  * common and brief; a genuinely offline device will just fail again fast. */
@@ -71,11 +72,11 @@ export function lazyComponent<T extends object>(loader: AsyncComponentLoader<T>,
  * repeating the trip. Errors are swallowed — this is only a warm-up;
  * `lazyComponent`'s own `onError` is what surfaces a real failure, on the
  * actual mount attempt.
+ *
+ * Waits for first content (see core/perf/firstContent): on a slow link the
+ * first idle moment after mount is still well before the page itself has
+ * loaded, and these chunks would compete with its data and font.
  */
 export function prefetchComponent<T extends object>(loader: AsyncComponentLoader<T>): void {
-  const idle: (cb: () => void) => void =
-    typeof requestIdleCallback === 'function' ? requestIdleCallback : (cb) => setTimeout(cb, 1)
-  idle(() => {
-    void Promise.resolve(loader()).catch(() => {})
-  })
+  void afterFirstContent().then(() => Promise.resolve(loader()).catch(() => {}))
 }

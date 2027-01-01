@@ -92,6 +92,29 @@ describe('DataClient (mock transport)', () => {
     expect(calls).toEqual(['data/nav/qpc.json?v=navqpchash', 'data/nav/indopak.json?v=navindohash'])
   })
 
+  it('concurrent init() calls share one manifest request, and a failure is retried', async () => {
+    const { transport, calls } = mockTransport({ 'data/manifest.json': manifest })
+    const client = new DataClient(transport)
+    await Promise.all([client.init(), client.init()])
+    expect(calls).toEqual(['data/manifest.json'])
+
+    const failing = mockTransport({})
+    const retrying = new DataClient(failing.transport)
+    await expect(retrying.init()).rejects.toThrow(/404/)
+    await expect(retrying.init()).rejects.toThrow(/404/)
+    expect(failing.calls).toEqual(['data/manifest.json', 'data/manifest.json'])
+  })
+
+  it('fetches the manifest over its own transport, everything else over the main one', async () => {
+    const main = mockTransport({ 'data/qpc/pages/1.json?v=qpchash': { page: 1, layout: [], words: [] } })
+    const side = mockTransport({ 'data/manifest.json': manifest })
+    const client = new DataClient(main.transport, side.transport)
+    await client.init()
+    await client.getPage('qpc', 1)
+    expect(side.calls).toEqual(['data/manifest.json'])
+    expect(main.calls).toEqual(['data/qpc/pages/1.json?v=qpchash'])
+  })
+
   it('prefetch clamps out-of-range pages (no fetch)', async () => {
     const { transport, calls } = mockTransport({ 'data/manifest.json': manifest })
     const client = new DataClient(transport)

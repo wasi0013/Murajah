@@ -1,14 +1,70 @@
 import { fileURLToPath, URL } from 'node:url'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin, type Rollup } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { READER_PATH_RE } from './src/router/readerPaths.ts'
+
+/**
+ * Start downloading the reader route's chunks and CSS from the HTML, in
+ * parallel with the entry bundle, when the URL is a reader path. Without this
+ * the reader's code is only requested once the entry has downloaded and the
+ * router has run: a full extra round trip (0.5-1s on the slow, high-latency
+ * links many users are on) before the first Quran page can even start
+ * loading. The URL check runs inline, so other routes don't pay for it.
+ */
+function preloadReaderRoute(): Plugin {
+  let base = '/'
+  return {
+    name: 'murajah:preload-reader-route',
+    apply: 'build',
+    configResolved(config) {
+      base = config.base
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, ctx) {
+        const bundle = ctx.bundle
+        if (!bundle || !ctx.chunk) return html
+        const chunks = new Map<string, Rollup.OutputChunk>()
+        for (const out of Object.values(bundle)) if (out.type === 'chunk') chunks.set(out.fileName, out)
+        // Everything the entry already loads (and Vite already preloads).
+        const loaded = new Set<string>()
+        const walk = (file: string, into: Set<string>) => {
+          if (into.has(file) || loaded.has(file)) return
+          into.add(file)
+          for (const dep of chunks.get(file)?.imports ?? []) walk(dep, into)
+        }
+        walk(ctx.chunk.fileName, loaded)
+        const reader = [...chunks.values()].find((c) => c.facadeModuleId?.endsWith('/src/features/reader/ReaderView.vue'))
+        if (!reader) throw new Error('preloadReaderRoute: ReaderView chunk not found')
+        const js = new Set<string>()
+        walk(reader.fileName, js)
+        const css = new Set<string>()
+        for (const file of js) for (const c of chunks.get(file)?.viteMetadata?.importedCss ?? []) css.add(c)
+        // crossOrigin='' matches the links Vite's own runtime preloader adds
+        // later; a different credentials mode would miss the preload and fetch
+        // everything twice.
+        const script =
+          `(function(){if(!${READER_PATH_RE.toString()}.test(location.pathname))return;` +
+          `function a(r,h,s){var l=document.createElement('link');l.rel=r;l.crossOrigin='';l.href=${JSON.stringify(base)}+h;if(s)l.as=s;document.head.appendChild(l)}` +
+          `${JSON.stringify([...js])}.forEach(function(h){a('modulepreload',h)});` +
+          `${JSON.stringify([...css])}.forEach(function(h){a('preload',h,'style')})})()`
+        return {
+          html,
+          tags: [{ tag: 'script', children: script, injectTo: 'head' }],
+        }
+      },
+    },
+  }
+}
 
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
     vue(),
     tailwindcss(),
+    preloadReaderRoute(),
     VitePWA({
       // Hand-written SW (not auto-generated) — required so it can branch once
       // at top level on `?platform=ios` (see src/sw/service-worker.ts and
@@ -25,6 +81,11 @@ export default defineConfig({
         // (MushafClient), not Cache Storage — excluded from the precache manifest.
         globPatterns: ['**/*.{js,css,html}'],
       },
+      // Don't precache the manifest's install icons. They carry a revision, so
+      // Workbox fetched them cache-busted on every first visit: ~450KB of PNG,
+      // again, right after the browser had downloaded them for the manifest.
+      // The browser keeps its own copy of the icon for an installed app.
+      includeManifestIcons: false,
       manifest: {
         name: 'Murajah - Quran Memorization',
         short_name: 'Murajah',
@@ -56,18 +117,11 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
-  build: {
-    // By default Vite adds a `<link rel="modulepreload">` in the head for
-    // every chunk the entry statically imports, transitively — 7 of them
-    // here (Icon, pinia, i18n, runtime-dom, etc.), several tens of KB
-    // combined. Under Lighthouse CI's throttled profile (lighthouserc.json:
-    // ~1.6Mbps/150ms RTT) those compete on the wire with the render-blocking
-    // app-shell stylesheet and the entry script itself, which is what was
-    // pushing First Contentful Paint just over its budget (measured locally:
-    // ~1505ms → ~1430ms with this off, LCP/TTI unchanged). The chunks are
-    // still fetched exactly when needed via normal `import()` resolution —
-    // this only removes the eager head start, which wasn't buying enough to
-    // be worth the bandwidth contention it caused this early.
-    modulePreload: { resolveDependencies: () => [] },
-  },
+  // Module preloading stays on (Vite's default), in the HTML and for lazy
+  // routes. It was turned off once to shave ~75ms off Lighthouse's simulated
+  // FCP (150ms RTT), but that made every level of the import graph its own
+  // round trip: the reader route's chunks arrived in four serial waves after
+  // the entry. On the high-latency links most of our users are on (300-800ms
+  // RTT), that cost seconds before the first page. Preloading fetches a
+  // route's whole graph in one wave.
 })

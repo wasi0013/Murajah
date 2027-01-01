@@ -55,6 +55,10 @@ test('rehearsal: migrating from the real legacy sw.js preserves murajah-db byte-
   )
 
   await page.goto('/')
+  // Let the app's own boot-time registration finish first (it waits for the
+  // first page to render; see main.ts), or it would land after the legacy
+  // registration below and replace it mid-test.
+  await page.evaluate(() => navigator.serviceWorker.ready)
 
   // Register the real legacy worker (as `source/index.html` does, scope '/')
   // and wait for it to actually activate — proves its CRITICAL_RESOURCES

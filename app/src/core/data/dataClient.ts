@@ -31,20 +31,40 @@ import type {
  */
 export class DataClient {
   private manifest: Manifest | null = null
+  private initPromise: Promise<Manifest> | null = null
   private readonly transport: Transport
+  private readonly manifestTransport: Transport
 
-  constructor(transport: Transport) {
+  /**
+   * `manifestTransport` (default: `transport`) fetches only the manifest. The
+   * app passes a main-thread fetch so the manifest request doesn't wait for the
+   * data worker's script to download and start: one fewer round trip before
+   * the first page can be requested.
+   */
+  constructor(transport: Transport, manifestTransport: Transport = transport) {
     this.transport = transport
+    this.manifestTransport = manifestTransport
   }
 
-  /** Load the (tiny) data manifest. Must be awaited before other calls. */
-  async init(): Promise<Manifest> {
-    if (!this.manifest) {
-      this.manifest = await this.transport.fetchJson<Manifest>(MANIFEST_PATH)
-      // Let a persistent-cache transport purge stale chunks on a new deploy.
-      this.transport.setVersion?.(this.manifest.version)
-    }
-    return this.manifest
+  /**
+   * Load the (tiny) data manifest. Must be awaited before other calls.
+   * Concurrent callers (app boot's warm-up, then the view's own call) share one
+   * request; a failure is forgotten so the next call retries.
+   */
+  init(): Promise<Manifest> {
+    this.initPromise ??= this.manifestTransport.fetchJson<Manifest>(MANIFEST_PATH).then(
+      (manifest) => {
+        this.manifest = manifest
+        // Let a persistent-cache transport purge stale chunks on a new deploy.
+        this.transport.setVersion?.(manifest.version)
+        return manifest
+      },
+      (error: unknown) => {
+        this.initPromise = null
+        throw error
+      },
+    )
+    return this.initPromise
   }
 
   private get m(): Manifest {

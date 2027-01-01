@@ -2,6 +2,7 @@ import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import type { useMushafStore } from '@/stores/mushaf'
 import { getMushafClient } from '@/core/mushaf'
 import { prefetchPages } from '@/core/mushaf/spread'
+import { markFirstContent } from '@/core/perf/firstContent'
 
 type MushafStore = ReturnType<typeof useMushafStore>
 type Status = 'loading' | 'ready' | 'error'
@@ -65,6 +66,8 @@ export function useMushafImages(store: MushafStore) {
       if (prev?.url) URL.revokeObjectURL(prev.url)
       entries.set(page, { status: 'ready', url })
       attempts.delete(page)
+      // Background work (SW precache, chunk warm-ups) waits for this; see firstContent.
+      if (page === store.page) markFirstContent()
     } catch {
       fail(page)
     }

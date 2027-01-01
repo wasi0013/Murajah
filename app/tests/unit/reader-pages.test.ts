@@ -57,10 +57,11 @@ function makeDoubles() {
   return { data, fonts, pageCalls, fontCalls, prefetched, trCalls }
 }
 
+// A macrotask drains every pending microtask, however many hops the loader's
+// promise chain takes (chunk and font now load in parallel via Promise.all).
 const flush = async () => {
   await nextTick()
-  await Promise.resolve()
-  await Promise.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
 describe('useReaderPages', () => {
@@ -134,6 +135,18 @@ describe('useReaderPages', () => {
     reader.toggleWbw()
     await flush()
     expect(pages.entry(1)?.translations).toBeUndefined() // cleared when off
+    pages.dispose()
+  })
+
+  it('requests the font without waiting for the page chunk (no extra round trip)', async () => {
+    const { data, fonts, fontCalls } = makeDoubles()
+    // The chunk never arrives: the font must already have been requested.
+    ;(data.getPage as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise(() => {}))
+    const reader = useReaderStore()
+    const pages = useReaderPages(reader, { data, fonts })
+    await flush()
+    expect(fontCalls.some((r) => r.page === 1)).toBe(true)
+    expect(pages.entry(1)?.status).toBe('loading')
     pages.dispose()
   })
 

@@ -41,11 +41,19 @@ export class FontLoader {
     this.maxFaces = maxFaces
   }
 
-  async init(): Promise<FontManifest> {
-    if (!this.manifest) {
-      this.manifest = await this.transport.fetchJson<FontManifest>(FONT_MANIFEST_PATH)
-    }
-    return this.manifest
+  private initPromise: Promise<FontManifest> | null = null
+
+  /** Load the font manifest. Concurrent callers share one request; a failure
+   * is forgotten so the next call retries. */
+  init(): Promise<FontManifest> {
+    this.initPromise ??= this.transport.fetchJson<FontManifest>(FONT_MANIFEST_PATH).then(
+      (manifest) => (this.manifest = manifest),
+      (error: unknown) => {
+        this.initPromise = null
+        throw error
+      },
+    )
+    return this.initPromise
   }
 
   private get m(): FontManifest {

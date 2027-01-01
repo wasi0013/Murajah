@@ -4,6 +4,19 @@ import './style.css'
 import App from './App.vue'
 import { router } from '@/router'
 import { usePwaUpdate } from '@/composables/usePwaUpdate'
+import { getDataClient } from '@/core/data'
+import { getFontLoader } from '@/core/fonts'
+import { afterFirstContent } from '@/core/perf/firstContent'
+
+// Start the data worker and both manifests now, in parallel with the first
+// route's chunk, rather than once that chunk has loaded and mounted: every
+// view that shows Quran text awaits these before its first page request, and
+// on a high-latency link each sequential hop costs a full round trip. Both
+// calls are memoized, so a view's own later `init()` just joins this one. A
+// failure is left for that view's call to retry and surface (caught here so
+// it can't reach the boot fallback's unhandledrejection listener).
+void getDataClient().init().catch(() => {})
+void getFontLoader().init().catch(() => {})
 
 // The boot-fallback panel (index.html) is a dependency-free classic script so
 // it still runs when this module never executes at all (old WebView, entry
@@ -59,6 +72,9 @@ app.mount('#app')
 
 // Fire-and-forget: retires the legacy SW and registers the new one (see
 // plans/archive/phase-10-pwa-migration.md §10.2) without blocking first paint.
+// Deferred until first content: installing the new worker precaches the whole
+// app shell (~100 files), which on a slow link would otherwise download
+// alongside the first page's data and font.
 // `.catch` guards against an unhandled rejection if `register()` itself
 // throws (seen from some in-app browsers / locked-down environments) — a
 // failure here must stay a non-fatal no-op for PWA/update-toast/pwa_boot
@@ -66,6 +82,8 @@ app.mount('#app')
 // analytics (see router/index.ts), which is not gated on this succeeding.
 // Logged, not swallowed silently — a real regression here should still be
 // visible in the console/error monitoring, just never break the app.
-usePwaUpdate()
-  .init()
-  .catch((error: unknown) => console.warn('[pwa] init failed (non-fatal):', error))
+void afterFirstContent().then(() =>
+  usePwaUpdate()
+    .init()
+    .catch((error: unknown) => console.warn('[pwa] init failed (non-fatal):', error)),
+)

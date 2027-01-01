@@ -6,6 +6,7 @@ import type { PageChunk } from '@/core/data/types'
 import { getDataClient } from '@/core/data'
 import { getFontLoader } from '@/core/fonts'
 import { windowPages } from '@/core/reader/pageWindow'
+import { markFirstContent } from '@/core/perf/firstContent'
 
 export interface PageEntry {
   status: 'loading' | 'ready' | 'error'
@@ -73,14 +74,23 @@ export function useReaderPages(
       cache.set(page, entry)
     }
     try {
-      if (!entry.chunk) entry.chunk = await data.getPage(reader.layout, page)
-      // Re-resolving the family is cheap when already loaded (FontLoader caches),
-      // and swaps QPC↔tajweed on toggle without refetching the chunk.
-      entry.family = await fonts.ensure(fontRequest(page))
+      // Chunk and font in parallel: the font's URL doesn't depend on the chunk,
+      // and fetching them one after the other cost a full extra round trip on
+      // every page that wasn't already prefetched. Re-resolving the family is
+      // cheap when already loaded (FontLoader caches), and swaps QPC↔tajweed on
+      // toggle without refetching the chunk.
+      const [chunk, family] = await Promise.all([
+        entry.chunk ?? data.getPage(reader.layout, page),
+        fonts.ensure(fontRequest(page)),
+      ])
+      entry.chunk = chunk
+      entry.family = family
       entry.status = 'ready'
     } catch {
       entry.status = 'error'
       return
+    } finally {
+      if (page === reader.page) markFirstContent()
     }
     // Word-by-word glosses load after the surface is ready (non-blocking), so
     // the page renders immediately and translations fill into reserved space.
