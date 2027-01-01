@@ -45,11 +45,27 @@ function preloadReaderRoute(): Plugin {
         // crossOrigin='' matches the links Vite's own runtime preloader adds
         // later; a different credentials mode would miss the preload and fetch
         // everything twice.
+        // The preloads start once the app-shell stylesheet has loaded: issued
+        // alongside it, ~20 requests split the bandwidth with the one file the
+        // "Loading…" screen waits on, and on a slow link users stared at a
+        // blank page for longer. The stylesheet is small, so they still start
+        // well before the entry bundle has finished downloading.
         const script =
           `(function(){if(!${READER_PATH_RE.toString()}.test(location.pathname))return;` +
           `function a(r,h,s){var l=document.createElement('link');l.rel=r;l.crossOrigin='';l.href=${JSON.stringify(base)}+h;if(s)l.as=s;document.head.appendChild(l)}` +
+          `var done=false;function go(){if(done)return;done=true;` +
           `${JSON.stringify([...js])}.forEach(function(h){a('modulepreload',h)});` +
-          `${JSON.stringify([...css])}.forEach(function(h){a('preload',h,'style')})})()`
+          `${JSON.stringify([...css])}.forEach(function(h){a('preload',h,'style')})}` +
+          `var s=document.querySelector('link[rel="stylesheet"]');` +
+          `if(!s||s.sheet)go();else{s.addEventListener('load',go);s.addEventListener('error',go)}})()`
+        // Vite emits the app-shell stylesheet after the entry script and its
+        // module preloads. Over HTTP/1.1 (6 connections per host) that queued
+        // the one file first paint waits on behind seven scripts; put it first.
+        const sheet = html.match(/<link rel="stylesheet"[^>]*>\n?/)?.[0]
+        const entry = html.match(/<script type="module" crossorigin src="[^"]*"><\/script>/)?.[0]
+        if (sheet && entry && html.indexOf(sheet) > html.indexOf(entry)) {
+          html = html.replace(sheet, '').replace(entry, `${sheet.trim()}\n    ${entry}`)
+        }
         return {
           html,
           tags: [{ tag: 'script', children: script, injectTo: 'head' }],

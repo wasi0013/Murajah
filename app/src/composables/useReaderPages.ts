@@ -129,14 +129,22 @@ export function useReaderPages(
       cache.clear()
       cachedLayout = reader.layout
     }
-    // Current page first, then its neighbours (all within the mounted window).
-    void load(reader.page)
-    for (const p of pages.value) if (p !== reader.page) void load(p)
-    // Warm the neighbours' data + font off the main thread (idempotent).
-    data.prefetchPage(reader.layout, reader.page - 1)
-    data.prefetchPage(reader.layout, reader.page + 1)
-    fonts.prefetch(fontRequest(reader.page - 1))
-    fonts.prefetch(fontRequest(reader.page + 1))
+    // Current page first; its neighbours (all within the mounted window) only
+    // once it's ready. Started together, a neighbour's font split the link
+    // with the current page's, which on a slow connection delayed the page
+    // actually being read. Skipped if the reader has moved on meanwhile (the
+    // new page's refresh loads its own neighbours).
+    const current = reader.page
+    const layout = reader.layout
+    void load(current).then(() => {
+      if (reader.page !== current || reader.layout !== layout) return
+      for (const p of pages.value) if (p !== current) void load(p)
+      // Warm the neighbours' data + font off the main thread (idempotent).
+      data.prefetchPage(layout, current - 1)
+      data.prefetchPage(layout, current + 1)
+      fonts.prefetch(fontRequest(current - 1))
+      fonts.prefetch(fontRequest(current + 1))
+    })
     // Evict pages that fall outside the keep radius.
     for (const key of [...cache.keys()]) {
       if (Math.abs(key - reader.page) > keepRadius) cache.delete(key)

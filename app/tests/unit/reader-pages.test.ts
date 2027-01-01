@@ -150,6 +150,27 @@ describe('useReaderPages', () => {
     pages.dispose()
   })
 
+  it('loads neighbours only once the current page is ready (no bandwidth split)', async () => {
+    const { data, fonts, pageCalls } = makeDoubles()
+    const original = (data.getPage as ReturnType<typeof vi.fn>).getMockImplementation()!
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    ;(data.getPage as ReturnType<typeof vi.fn>).mockImplementation(async (layout: string, page: number) => {
+      if (page === 1) await gate
+      return original(layout, page)
+    })
+    const reader = useReaderStore()
+    const pages = useReaderPages(reader, { data, fonts })
+    await flush()
+    expect(pageCalls).toEqual([]) // page 1 still pending, page 2 not requested
+    expect(data.prefetchPage).not.toHaveBeenCalled()
+    release()
+    await flush()
+    expect(pageCalls.map(([, p]) => p).sort()).toEqual([1, 2])
+    expect(pages.entry(2)?.status).toBe('ready')
+    pages.dispose()
+  })
+
   it('retry() forces a fresh attempt at a page that failed to load', async () => {
     const { data, fonts, pageCalls } = makeDoubles()
     let failNext = true
