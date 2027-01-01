@@ -82,6 +82,35 @@ test('a cached manifest answers at once: a launch never waits on the network for
   expect(Date.now() - started).toBeLessThan(3000)
 })
 
+test('offline launch right after a new worker activates still has the manifests', async ({ page, context }) => {
+  await page.goto('/')
+  await page.evaluate(() => navigator.serviceWorker.ready)
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true)
+  await page.reload() // controlled: the manifests are now in the SW's cache
+  await expect(page.locator('.surface .word').first()).not.toBeEmpty({ timeout: 10_000 })
+
+  // An update: a new script URL installs a new worker for the same registration,
+  // and SKIP_WAITING activates it (as the update toast does, or a relaunch once
+  // every tab has closed). The launch after that can easily be offline.
+  await page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.register('/service-worker.js?rev=2', { scope: '/' })
+    const next = await new Promise<ServiceWorker>((resolve) => {
+      if (reg.waiting) return resolve(reg.waiting)
+      const w = reg.installing!
+      w.addEventListener('statechange', () => w.state === 'installed' && resolve(w))
+    })
+    await new Promise<void>((resolve) => {
+      next.addEventListener('statechange', () => next.state === 'activated' && resolve())
+      next.postMessage({ type: 'SKIP_WAITING' })
+    })
+  })
+
+  await context.setOffline(true)
+  await page.reload()
+  await expect(page.locator('.surface .word').first()).not.toBeEmpty({ timeout: 10_000 })
+  await context.setOffline(false)
+})
+
 test('iOS/iPadOS: registers with ?platform=ios (device gate honors platform+touch, not just UA)', async ({ page }) => {
   // Precise property overrides (not Playwright's built-in device descriptors,
   // which don't cover `navigator.platform`/`maxTouchPoints`) — reproduces the
