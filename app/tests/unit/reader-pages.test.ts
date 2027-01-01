@@ -150,7 +150,7 @@ describe('useReaderPages', () => {
     pages.dispose()
   })
 
-  it('on the first page, neighbours wait for it (no bandwidth split); later turns start them at once', async () => {
+  it('neighbours wait for the page on screen (no bandwidth split), but not behind a prefetched one', async () => {
     const { data, fonts, pageCalls } = makeDoubles()
     const original = (data.getPage as ReturnType<typeof vi.fn>).getMockImplementation()!
     let release: () => void = () => {}
@@ -169,16 +169,20 @@ describe('useReaderPages', () => {
     expect(pageCalls.map(([, p]) => p).sort()).toEqual([1, 2])
     expect(pages.entry(2)?.status).toBe('ready')
 
-    // After the first page, a turn starts its neighbours at once (fast flipping
-    // must still find the next page prefetched), even while it is loading.
+    // Turning to the prefetched page 2 starts its neighbour (3) at once.
     ;(data.getPage as ReturnType<typeof vi.fn>).mockImplementation(async (layout: string, page: number) => {
-      if (page === 3) return new Promise(() => {}) // the new current page never arrives
+      if (page === 3) return new Promise(() => {}) // page 3 never arrives
       return original(layout, page)
     })
+    reader.goToPage(2)
+    await flush()
+    expect(data.prefetchPage).toHaveBeenCalledWith('qpc', 3)
+
+    // Turning to page 3, still loading, holds its neighbour (4) back.
     reader.goToPage(3)
     await flush()
-    expect(data.prefetchPage).toHaveBeenCalledWith('qpc', 4)
-    expect(pageCalls.some(([, p]) => p === 4)).toBe(true)
+    expect(data.prefetchPage).not.toHaveBeenCalledWith('qpc', 4)
+    expect(pageCalls.some(([, p]) => p === 4)).toBe(false)
     pages.dispose()
   })
 
