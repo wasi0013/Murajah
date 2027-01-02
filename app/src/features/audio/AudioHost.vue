@@ -189,7 +189,11 @@ watch(
     if (!lookahead || store.playlist !== ownPlaylist || index < lookahead.firstIndex) return
     const { firstIndex, basePages } = lookahead
     lookahead = null
-    engine.dropBefore(firstIndex)
+    // Keep the finished page from an A-B marker on: A near the end of one page
+    // and B on the next is one loop, and dropping the page took A with it.
+    const marked = [store.ab.a, store.ab.b].flatMap((p) => (p ? [p.index] : []))
+    const keepFrom = Math.min(firstIndex, ...marked)
+    if (keepFrom > 0) engine.dropBefore(keepFrom)
     ownPlaylist = store.playlist
     if (props.pages.join(',') !== basePages) return // the reader already moved on its own
     followingAudio = true

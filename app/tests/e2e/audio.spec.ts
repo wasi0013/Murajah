@@ -197,7 +197,7 @@ test('minimizing keeps playback going, survives a view change, and its close but
 
   await fab.click()
   await expect(page.locator('.player')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: 'Minimize player' }).click()
   await page.getByRole('button', { name: 'Close player' }).click()
@@ -504,4 +504,30 @@ test('auto-scroll follows a verse playing behind the docked player on a phone (B
       { timeout: 2500 },
     )
     .toBe(true)
+})
+
+test.describe('the reader player failing to load', () => {
+  // The worker's precache would serve the chunk this test needs to fail.
+  test.use({ serviceWorkers: 'block' })
+
+  test('keeps a paused Listen session: the reader only hides its own player', async ({ page }) => {
+    // BUG regression: the reader closed the global player when its own copy
+    // failed to load (offline), and closing now forgets the queue, so a paused
+    // Listen session was wiped by merely opening the reader.
+    await mockPlayableAudio(page)
+    await page.route(/\/assets\/AudioHost-[^/]*\.js$/, (route) => route.abort())
+    await page.goto('/listen')
+    await page.locator('.row').first().click()
+    const player = page.getByRole('region', { name: 'Recitation player' })
+    await expect(player).toBeVisible()
+    await player.getByRole('button', { name: 'Pause', exact: true }).click()
+    await expect(player.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
+
+    await page.getByRole('button', { name: 'Back' }).click() // client-side, to the reader
+    const trigger = page.getByRole('button', { name: 'Recitation audio' })
+    await expect(trigger).toHaveAttribute('aria-pressed', 'false', { timeout: 10_000 })
+
+    await page.goBack()
+    await expect(page.getByRole('region', { name: 'Recitation player' })).toBeVisible()
+  })
 })

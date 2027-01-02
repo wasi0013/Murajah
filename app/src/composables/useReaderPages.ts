@@ -73,6 +73,10 @@ export function useReaderPages(
       entry = reactive<PageEntry>({ status: 'loading' })
       cache.set(page, entry)
     }
+    // Tajweed toggled while this loads: the load the toggle started owns the
+    // entry's font and status, and this one finishing after it must not put the
+    // other font back. (A layout switch replaces the entry outright.)
+    const tajweed = reader.tajweed
     try {
       // Chunk and font in parallel: the font's URL doesn't depend on the chunk,
       // and fetching them one after the other cost a full extra round trip on
@@ -84,10 +88,11 @@ export function useReaderPages(
         fonts.ensure(fontRequest(page)),
       ])
       entry.chunk = chunk
+      if (reader.tajweed !== tajweed) return
       entry.family = family
       entry.status = 'ready'
     } catch {
-      entry.status = 'error'
+      if (reader.tajweed === tajweed) entry.status = 'error'
       return
     } finally {
       if (page === reader.page) markFirstContent()
