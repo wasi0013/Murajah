@@ -186,6 +186,30 @@ describe('useReaderPages', () => {
     pages.dispose()
   })
 
+  it('a slow font from before a tajweed toggle does not replace the one the toggle loaded', async () => {
+    const { data, fonts } = makeDoubles()
+    let releaseTajweed: () => void = () => {}
+    const slowTajweed = {
+      ...fonts,
+      ensure: vi.fn(async (req: { layout: string; page: number; tajweed?: boolean }) => {
+        if (req.tajweed) await new Promise<void>((resolve) => (releaseTajweed = resolve))
+        return req.tajweed ? `tj-p${req.page}` : `qpc-p${req.page}`
+      }),
+    } as unknown as FontLoader
+    const reader = useReaderStore()
+    const pages = useReaderPages(reader, { data, fonts: slowTajweed })
+    await flush() // page 1's tajweed font is still downloading
+    reader.toggleTajweed()
+    await flush()
+    expect(pages.entry(1)?.family).toBe('qpc-p1')
+
+    releaseTajweed()
+    await flush()
+    expect(pages.entry(1)?.family).toBe('qpc-p1')
+    expect(pages.entry(1)?.status).toBe('ready')
+    pages.dispose()
+  })
+
   it('retry() forces a fresh attempt at a page that failed to load', async () => {
     const { data, fonts, pageCalls } = makeDoubles()
     let failNext = true

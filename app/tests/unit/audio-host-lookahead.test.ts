@@ -131,6 +131,36 @@ describe('AudioHost — next-page lookahead', () => {
     expect(store.hasPrev).toBe(false)
   })
 
+  it('an A marker on the finished page survives the crossing, so B on the next page makes one loop', async () => {
+    const { current } = harness(5)
+    await startPlaying()
+    const store = useAudioStore()
+    store.index = 3
+    await settle()
+    store.ab = { a: { index: 3, time: 1.5 }, b: null, loop: false } // A on page 5's last ayah
+    store.index = 4 // into page 6
+    await settle()
+    expect(current.value).toBe(6) // the page still follows the audio
+    // The items before A go; A's ayah stays, reindexed to the front.
+    expect(store.ab.a).toEqual({ index: 0, time: 1.5 })
+    expect(store.playlist[0].verse).toEqual({ surah: 2, ayah: 4, page: 5 })
+    expect(store.current?.verse).toEqual({ surah: 2, ayah: 1, page: 6 })
+  })
+
+  it('keeps the queue from the first marker only: earlier items still go', async () => {
+    harness(5)
+    await startPlaying()
+    const store = useAudioStore()
+    store.index = 3
+    await settle()
+    store.ab = { a: { index: 2, time: 0 }, b: null, loop: false }
+    store.index = 4
+    await settle()
+    expect(store.playlist[0].verse).toEqual({ surah: 2, ayah: 3, page: 5 })
+    expect(store.ab.a).toEqual({ index: 0, time: 0 })
+    expect(store.index).toBe(2)
+  })
+
   it('keeps chaining page after page', async () => {
     const { current } = harness(5)
     await startPlaying()

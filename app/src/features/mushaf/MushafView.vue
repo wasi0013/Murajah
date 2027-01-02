@@ -47,17 +47,19 @@ const nav = useMushafPage(store, router)
 // so audio sources against layout 'qpc'. In a 2-up spread `store.visible` is both
 // pages, so the player naturally covers the whole spread (the user's requirement).
 const audio = useAudioStore()
-// onFail closes the mini-player trigger back to its resting state — without
-// it, a failed load (offline) left `audio.open` stuck true with nothing
-// rendered, so the headphone icon looked pressed/active but did nothing on
-// a later tap too (see lazyComponent's doc comment). Guarded on `!isPlaying`:
-// `audio.open` is a global flag Listen/Today's own (non-lazy) mini-player
-// reads too — if a session is already playing from one of those, this
-// Mushaf-local chunk failing must not reach out and close a working player
-// elsewhere just because Mushaf's own copy of it failed to load.
+// onFail puts the headphone trigger back to its resting state — without it, a
+// failed load (offline) left it looking pressed with nothing rendered (see
+// lazyComponent's doc comment; the chunk can't be retried until the next
+// visit). `playerFailed` does that locally. `audio.open` is a global flag
+// Listen/Today's own (non-lazy) mini-player reads too, and closing it forgets
+// the queue, so it's only cleared when nothing is queued: a session started
+// there, playing or paused, must survive Mushaf's copy failing to load.
+const playerFailed = ref(false)
+const playerShown = computed(() => audio.open && !playerFailed.value)
 const audioHostLoader = () => import('@/features/audio/AudioHost.vue')
 const AudioHost = lazyComponent(audioHostLoader, () => {
-  if (!audio.isPlaying) audio.open = false
+  playerFailed.value = true
+  if (!audio.current) audio.open = false
 })
 
 // Record-your-recitation (7.6), mirroring the text reader's mic control — the
@@ -305,7 +307,7 @@ function backToReader() {
 
       <button
         class="icon-btn"
-        :aria-pressed="audio.open"
+        :aria-pressed="playerShown"
         :aria-label="t('reader.audio')"
         @click="audio.open = true"
       >
@@ -390,7 +392,7 @@ function backToReader() {
       <div
         v-else
         class="spread"
-        :class="{ 'is-spread': store.visible.length === 2, 'player-open': audio.open && !audio.minimized }"
+        :class="{ 'is-spread': store.visible.length === 2, 'player-open': playerShown && !audio.minimized }"
         :style="zoom.transformStyle.value"
       >
         <div
@@ -428,7 +430,7 @@ function backToReader() {
     />
 
     <AudioHost
-      v-if="audio.open"
+      v-if="playerShown"
       view="mushaf"
       layout="qpc"
       :pages="store.visible"
