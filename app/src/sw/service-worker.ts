@@ -22,9 +22,11 @@
  *   4s timeout) before the first page could even be requested, however much
  *   was cached: seconds per launch on the slow links most users are on. Now
  *   the cached copy answers at once and the network refreshes it for the next
- *   launch. The cache is emptied whenever a new worker activates (below), so
- *   new app code never starts against an older manifest; a data-only deploy
- *   shows up one launch later. See routeMatchers.ts's `isManifestRequest`.
+ *   launch. A new worker fetches both afresh while it installs (online by
+ *   definition: it just downloaded itself), so new app code starts against a
+ *   manifest from its own deploy; a data-only deploy shows up one launch later.
+ *   The cached copy is never deleted: activation can happen on an offline
+ *   relaunch, and it is the only copy. See routeMatchers.ts's `isManifestRequest`.
  * - Everything else under `/data/*`: cache-first on every platform, iOS
  *   included. Every dataset/index URL now carries a `?v=<hash>` of its own
  *   content (data-pipeline/src/lib/manifest.mjs), so a cache hit is never
@@ -106,9 +108,9 @@ if (IS_IOS) {
  * JSON/woff2 response comes back. Never applied to the navigation route below
  * — that one must cache HTML.
  */
+const isHtml = (response: Response) => (response.headers.get('content-type') ?? '').includes('text/html')
 const rejectHtml = {
-  cacheWillUpdate: async ({ response }: { response: Response }) =>
-    (response.headers.get('content-type') ?? '').includes('text/html') ? null : response,
+  cacheWillUpdate: async ({ response }: { response: Response }) => (isHtml(response) ? null : response),
 }
 
 // Registered BEFORE the general /data/ and /fonts/ routes below — Workbox
@@ -117,10 +119,35 @@ const rejectHtml = {
 // `rejectHtml` here too: a manifest URL that falls through to the SPA shell
 // would otherwise cache that HTML and serve it as the manifest.
 const MANIFEST_CACHE = 'murajah-app-manifest'
+const MANIFEST_PATHS = ['/data/manifest.json', '/fonts/manifest.json']
 registerRoute(
   ({ url }) => isManifestRequest(url),
   new StaleWhileRevalidate({ cacheName: MANIFEST_CACHE, plugins: [rejectHtml] }),
 )
+
+/**
+ * Bring both manifests up to date for the code this worker serves. A failure
+ * keeps the cached copy (the same one-launch staleness as any launch) rather
+ * than failing the install: on iOS, with no precache, that would be a new way
+ * for an update to stall.
+ */
+async function refreshManifests(): Promise<void> {
+  const cache = await caches.open(MANIFEST_CACHE)
+  await Promise.all(
+    MANIFEST_PATHS.map(async (path) => {
+      try {
+        const response = await fetch(path, { cache: 'no-cache' })
+        if (response.ok && !isHtml(response)) await cache.put(path, response)
+      } catch (error) {
+        console.warn(`[sw] could not refresh ${path}; keeping the cached copy`, error)
+      }
+    }),
+  )
+}
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(refreshManifests())
+})
 
 // cacheName bumped to -v3 (was stale-while-revalidate -v2): abandons any
 // entries a prior version cached under an unversioned URL, rather than a
@@ -145,9 +172,7 @@ registerRoute(
 const RETIRED_CACHES = ['murajah-app-data', 'murajah-app-fonts', 'murajah-app-data-v2', 'murajah-app-fonts-v2']
 
 self.addEventListener('activate', (event) => {
-  // The manifests go too: a new worker means new app code, which must not start
-  // against a manifest cached for the previous version (see the header).
-  event.waitUntil(Promise.all([...RETIRED_CACHES, MANIFEST_CACHE].map((name) => caches.delete(name))))
+  event.waitUntil(Promise.all(RETIRED_CACHES.map((name) => caches.delete(name))))
 })
 
 self.addEventListener('message', (event) => {
